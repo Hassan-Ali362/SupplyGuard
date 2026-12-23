@@ -1,0 +1,58 @@
+"""Celery application. Start with: celery -A supplyguard.worker worker"""
+
+import uuid
+
+from celery import Celery
+from celery.signals import worker_process_init, worker_ready
+
+from supplyguard.config import get_settings
+from supplyguard.logging import configure_logging
+
+settings = get_settings()
+
+celery_app = Celery("supplyguard", broker=settings.redis_url)
+celery_app.conf.update(
+    task_serializer="json",
+    accept_content=["json"],
+    task_ignore_result=True,
+    task_acks_late=True,  # a crashed worker's scan is redelivered...
+    task_reject_on_worker_lost=True,
+    worker_prefetch_multiplier=1,  # ...and one worker never hoards queued scans
+    task_soft_time_limit=settings.scan_time_limit_seconds,
+    task_time_limit=settings.scan_time_limit_seconds + 60,
+    # Must exceed task_time_limit, or a still-running scan could be delivered twice.
+    broker_transport_options={"visibility_timeout": (settings.scan_time_limit_seconds + 60) * 2},
+    broker_connection_retry_on_startup=True,
+    worker_hijack_root_logger=False,
+)
+
+
+@worker_process_init.connect
+def _init_worker(**_: object) -> None:
+    configure_logging(settings.log_level)
+
+
+@celery_app.task(name="scans.run")
+def run_scan_task(scan_id: str) -> None:
+    from supplyguard.scanning.pipeline import run_scan
+
+    run_scan(uuid.UUID(scan_id))
+
+
+@worker_ready.connect
+def _recover(**_: object) -> None:
+    """Close out scans orphaned by a dead worker and re-enqueue queued scans whose
+    messages may have been lost. Safe to run on every start: run_scan claims atomically."""
+    from supplyguard.logging import log
+    from supplyguard.scanning.pipeline import recover_scans
+
+    configure_logging(settings.log_level)
+    try:
+        requeue = recover_scans()
+    except Exception:
+        log.exception("scan.recovery_failed")
+        return
+    for scan_id in requeue:
+        run_scan_task.delay(str(scan_id))
+    if requeue:
+        log.info("scan.recovery_requeued", count=len(requeue))

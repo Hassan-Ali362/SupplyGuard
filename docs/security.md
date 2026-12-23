@@ -1,0 +1,58 @@
+# Security notes
+
+SupplyGuard processes untrusted archives and source trees, so its own security is part
+of the product. This document lists what is defended, how, and what is not (yet).
+
+## Untrusted archives (`ingestion/zip_safety.py`)
+
+| Threat | Control | Test |
+|---|---|---|
+| Path traversal (`../`, absolute, drive letters, backslashes, NUL) | Entry names normalised and rejected; resolved target must stay under the workspace | `test_malicious_names_rejected`, `test_traversal_archive_writes_nothing_outside` |
+| Symlinks / device files | Never created; skipped and reported to the user | `test_symlinks_are_skipped_not_created` |
+| ZIP bombs | Entry-count cap; per-file and total caps on **actual** decompressed bytes; ratio cap | `test_zip_bomb_ratio_rejected`, `test_bomb_passing_upload_check_fails_during_extraction` |
+| Lying size headers | Stop when bytes exceed the declared size | `test_lying_header_is_caught_on_actual_bytes` |
+| Duplicate / overlapping entries | Duplicates rejected; CPython rejects overlaps | `test_duplicate_entries_rejected` |
+| Encrypted entries | Rejected | `test_encrypted_entries_rejected` |
+| Nested archives | Stored as plain files, never recursively extracted | — |
+| Oversized uploads | Body-size middleware (counts streamed bytes) + streaming cap during storage | `test_oversized_upload_rejected` |
+
+Repository code is never executed and dependencies are never installed.
+
+## Outbound requests (SSRF)
+
+User input supplies only a GitHub owner, repository and ref, each validated against
+GitHub's naming rules. URLs are built against `api.github.com`; the archive redirect is
+followed manually and only to `codeload.github.com`. The optional API token is never
+sent to the download host. (`test_github.py`)
+
+## Authentication and tenancy
+
+* argon2id password hashing; timing-equalised verification for unknown accounts.
+* Server-side sessions; the cookie holds a random token, the database stores its SHA-256.
+  Logout revokes server-side.
+* Cookie: `HttpOnly`, `SameSite=Lax`, `Secure` when `SG_SESSION_COOKIE_SECURE=true`.
+* CSRF: state-changing requests carrying the session cookie must send an allowed `Origin`
+  (or `Referer`); otherwise 403.
+* Every org-scoped route resolves the caller's membership first; other tenants' resources
+  return 404. Role checks for write (member) and delete (admin).
+* Rate limits (Redis): login per IP and per email, registration per IP, scan creation per user.
+* Audit log: registration, login success/failure, repository create/delete, scan create.
+* Validation errors never echo submitted values.
+
+## HTTP hardening
+
+API: `nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy`, `Cache-Control: no-store`,
+request ID. Web: CSP (`default-src 'self'`, `frame-ancestors 'none'`, `object-src 'none'`),
+`nosniff`, `X-Frame-Options`, `Permissions-Policy`. Only the web port is published, on
+`127.0.0.1`.
+
+## Known limitations
+
+| Limitation | Impact | Plan |
+|---|---|---|
+| CSP allows `'unsafe-inline'` scripts | Weaker XSS defence-in-depth | Nonce-based CSP via `proxy.ts` |
+| No trustworthy client IP behind the Next.js proxy | Per-IP rate limits apply to all clients as one bucket (per-email login limits still work) | Put a reverse proxy that sets the client address in front for any non-local deployment |
+| Docker is the only isolation boundary for ingestion | Adequate for parsing; not for executing code (which never happens) | Separate network-less scanner container in phase 4; gVisor/microVM if dynamic analysis is ever added |
+| No email verification or password reset | Local deployment only | Before any hosted deployment |
+| Private GitHub repositories unsupported | — | GitHub App integration |
+| Workspaces volume is shared by concurrent scans | Per-scan directories, deleted after each scan | Per-scan tmpfs when the scanner container lands |

@@ -1,0 +1,55 @@
+from functools import lru_cache
+from pathlib import Path
+
+from pydantic import Field
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    """All runtime configuration. Values come from environment variables (SG_ prefix)."""
+
+    model_config = SettingsConfigDict(env_prefix="SG_", env_file=".env", extra="ignore")
+
+    environment: str = "development"
+    log_level: str = "INFO"
+
+    database_url: str = "postgresql+psycopg://supplyguard:supplyguard@localhost:5432/supplyguard"
+    redis_url: str = "redis://localhost:6379/0"
+
+    # Browser origins allowed to make state-changing, cookie-authenticated requests.
+    allowed_origins: list[str] = Field(default_factory=lambda: ["http://localhost:3000"])
+
+    session_cookie_name: str = "sg_session"
+    session_ttl_hours: int = 24 * 7
+    session_cookie_secure: bool = False  # True whenever served over HTTPS
+    # Only enable when the API is reachable exclusively through a proxy we control
+    # (the Next.js server), so X-Forwarded-For cannot be spoofed by clients.
+    trust_proxy_headers: bool = False
+
+    storage_root: Path = Path("/data/storage")
+    workspace_root: Path = Path("/data/workspaces")
+
+    # Ingestion limits (bytes unless noted).
+    max_upload_bytes: int = 200 * 1024 * 1024
+    max_extracted_bytes: int = 1024 * 1024 * 1024
+    max_file_bytes: int = 100 * 1024 * 1024
+    max_archive_entries: int = 50_000
+    max_compression_ratio: int = 200
+    max_path_depth: int = 64
+
+    # GitHub. A token is optional; it raises the API rate limit for public imports.
+    github_token: str | None = None
+    github_api_base: str = "https://api.github.com"
+    github_max_repo_kb: int = 500 * 1024
+
+    scan_time_limit_seconds: int = 900
+
+    # Rate limits: (requests, window seconds)
+    rate_login: tuple[int, int] = (10, 300)
+    rate_register: tuple[int, int] = (5, 3600)
+    rate_scan_create: tuple[int, int] = (30, 3600)
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()

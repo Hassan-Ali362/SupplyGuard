@@ -1,0 +1,82 @@
+"""Test configuration. Integration tests use a real Postgres database (supplyguard_test)
+and Redis DB 15. Run inside the compose stack:  docker compose run --rm api pytest
+"""
+
+import os
+import shutil
+import tempfile
+from pathlib import Path
+
+_tmp = Path(tempfile.mkdtemp(prefix="sg-tests-"))
+_db_url = os.environ.get(
+    "SG_DATABASE_URL", "postgresql+psycopg://supplyguard:supplyguard@localhost:5432/supplyguard"
+)
+os.environ["SG_DATABASE_URL"] = _db_url.rsplit("/", 1)[0] + "/supplyguard_test"
+os.environ["SG_REDIS_URL"] = (
+    os.environ.get("SG_REDIS_URL", "redis://localhost:6379/0").rsplit("/", 1)[0] + "/15"
+)
+os.environ["SG_STORAGE_ROOT"] = str(_tmp / "storage")
+os.environ["SG_WORKSPACE_ROOT"] = str(_tmp / "workspaces")
+os.environ["SG_TRUST_PROXY_HEADERS"] = "false"
+
+import pytest  # noqa: E402
+from alembic import command  # noqa: E402
+from alembic.config import Config  # noqa: E402
+from fastapi.testclient import TestClient  # noqa: E402
+from sqlalchemy import text  # noqa: E402
+
+from supplyguard.db import get_engine  # noqa: E402
+from supplyguard.models import Base  # noqa: E402
+from supplyguard.security.ratelimit import get_redis  # noqa: E402
+
+ORIGIN = "http://localhost:3000"
+
+
+@pytest.fixture(scope="session")
+def _migrated() -> None:
+    """Build the schema through the real migrations, so tests also verify them."""
+    with get_engine().begin() as conn:
+        conn.execute(text("DROP SCHEMA public CASCADE; CREATE SCHEMA public;"))
+    cfg = Config(str(Path(__file__).parent.parent / "alembic.ini"))
+    command.upgrade(cfg, "head")
+    yield
+    shutil.rmtree(_tmp, ignore_errors=True)
+
+
+@pytest.fixture
+def db_clean(_migrated: None) -> None:
+    tables = ", ".join(t.name for t in Base.metadata.sorted_tables)
+    with get_engine().begin() as conn:
+        conn.execute(text(f"TRUNCATE {tables} RESTART IDENTITY CASCADE"))
+    get_redis().flushdb()
+
+
+@pytest.fixture
+def inline_scans(monkeypatch: pytest.MonkeyPatch) -> list:
+    """Run scans synchronously instead of via Celery. Returns the list of scan ids run."""
+    from supplyguard.scanning import dispatch, pipeline
+
+    ran: list = []
+
+    def run_now(scan_id):  # noqa: ANN001
+        ran.append(scan_id)
+        pipeline.run_scan(scan_id)
+
+    monkeypatch.setattr(dispatch, "enqueue_scan", run_now)
+    return ran
+
+
+@pytest.fixture
+def client(db_clean: None, inline_scans: list) -> TestClient:
+    from supplyguard.api.main import create_app
+
+    return TestClient(create_app(), headers={"Origin": ORIGIN})
+
+
+def register(client: TestClient, email: str = "dev@example.com", name: str = "Dev") -> dict:
+    resp = client.post(
+        "/api/v1/auth/register",
+        json={"email": email, "password": "correct-horse-battery", "display_name": name},
+    )
+    assert resp.status_code == 201, resp.text
+    return resp.json()

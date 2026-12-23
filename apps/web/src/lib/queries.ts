@@ -1,0 +1,181 @@
+"use client";
+
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+
+import { ApiError, api } from "@/lib/api";
+import { useOrgStore } from "@/lib/org-store";
+import type {
+  Ecosystem,
+  Me,
+  Overview,
+  Repository,
+  RepositoryDetail,
+  ScanBrief,
+  ScanDetail,
+} from "@/lib/types";
+
+export const keys = {
+  me: ["me"] as const,
+  overview: (org: string) => ["org", org, "overview"] as const,
+  repos: (org: string) => ["org", org, "repos"] as const,
+  repo: (org: string, id: string) => ["org", org, "repo", id] as const,
+  scan: (org: string, id: string) => ["org", org, "scan", id] as const,
+  ecosystems: ["ecosystems"] as const,
+};
+
+export function useMe() {
+  return useQuery({
+    queryKey: keys.me,
+    queryFn: () => api<Me>("/auth/me"),
+    retry: (count, err) => !(err instanceof ApiError && err.status === 401) && count < 2,
+    staleTime: 60_000,
+  });
+}
+
+/** The active organisation: the stored choice if still a membership, else the first. */
+export function useCurrentOrg() {
+  const { data: me } = useMe();
+  const storedId = useOrgStore((s) => s.orgId);
+  const memberships = me?.memberships ?? [];
+  const active = memberships.find((m) => m.organization.id === storedId) ?? memberships[0];
+  return active ? { org: active.organization, role: active.role } : null;
+}
+
+export function useOrgId(): string | null {
+  return useCurrentOrg()?.org.id ?? null;
+}
+
+export function useOverview(org: string | null) {
+  return useQuery({
+    queryKey: keys.overview(org ?? ""),
+    queryFn: () => api<Overview>(`/orgs/${org}/overview`),
+    enabled: !!org,
+    refetchInterval: (q) =>
+      q.state.data?.recent_scans.some((s) => s.status === "queued" || s.status === "running")
+        ? 3000
+        : false,
+  });
+}
+
+export function useRepositories(org: string | null) {
+  return useQuery({
+    queryKey: keys.repos(org ?? ""),
+    queryFn: () => api<Repository[]>(`/orgs/${org}/repositories`),
+    enabled: !!org,
+    refetchInterval: (q) =>
+      q.state.data?.some((r) => isActive(r.latest_scan?.status)) ? 3000 : false,
+  });
+}
+
+export function useRepository(org: string | null, id: string) {
+  return useQuery({
+    queryKey: keys.repo(org ?? "", id),
+    queryFn: () => api<RepositoryDetail>(`/orgs/${org}/repositories/${id}`),
+    enabled: !!org,
+    refetchInterval: (q) => (q.state.data?.scans.some((s) => isActive(s.status)) ? 2500 : false),
+  });
+}
+
+export function useScan(org: string | null, id: string) {
+  return useQuery({
+    queryKey: keys.scan(org ?? "", id),
+    queryFn: () => api<ScanDetail>(`/orgs/${org}/scans/${id}`),
+    enabled: !!org,
+    // Poll only while the job is genuinely in progress; stop as soon as it settles.
+    refetchInterval: (q) => (isActive(q.state.data?.status) ? 1500 : false),
+  });
+}
+
+export function useEcosystems() {
+  return useQuery({
+    queryKey: keys.ecosystems,
+    queryFn: () => api<Ecosystem[]>("/meta/ecosystems"),
+    staleTime: Infinity,
+  });
+}
+
+export function isActive(status: string | undefined | null): boolean {
+  return status === "queued" || status === "running";
+}
+
+// ---- mutations --------------------------------------------------------------
+
+export function useLogout() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: () => api<void>("/auth/logout", { method: "POST" }),
+    onSettled: () => qc.clear(),
+  });
+}
+
+export function useImportGitHub(org: string | null) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (body: { url: string; name?: string }) =>
+      api<{ repository: Repository; scan: ScanBrief }>(`/orgs/${org}/repositories/github`, {
+        method: "POST",
+        json: body,
+      }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["org", org] }),
+  });
+}
+
+export function useRescan(org: string | null, repoId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: () =>
+      api<ScanBrief>(`/orgs/${org}/repositories/${repoId}/scans`, { method: "POST" }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["org", org] }),
+  });
+}
+
+export function useDeleteRepository(org: string | null) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (repoId: string) =>
+      api<void>(`/orgs/${org}/repositories/${repoId}`, { method: "DELETE" }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["org", org] }),
+  });
+}
+
+/**
+ * Multipart upload via XMLHttpRequest, which (unlike fetch) reports real upload
+ * progress. Resolves with the parsed JSON body; rejects with ApiError.
+ */
+export function uploadWithProgress<T>(
+  path: string,
+  form: FormData,
+  onProgress: (fraction: number) => void,
+  signal?: AbortSignal,
+): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", `/api/v1${path}`);
+    xhr.withCredentials = true;
+    xhr.setRequestHeader("Accept", "application/json");
+    xhr.upload.onprogress = (e) => {
+      if (e.lengthComputable) onProgress(e.loaded / e.total);
+    };
+    xhr.onload = () => {
+      let body: unknown = null;
+      try {
+        body = JSON.parse(xhr.responseText);
+      } catch {
+        /* non-JSON */
+      }
+      if (xhr.status >= 200 && xhr.status < 300) return resolve(body as T);
+      const err = (body as { error?: { code?: string; message?: string } } | null)?.error;
+      reject(
+        new ApiError(
+          xhr.status,
+          err?.code ?? String(xhr.status),
+          err?.message ?? (xhr.status === 413 ? "The file is too large" : "Upload failed"),
+        ),
+      );
+    };
+    xhr.onerror = () => reject(new ApiError(0, "network", "Upload failed: network error"));
+    xhr.onabort = () => reject(new ApiError(0, "aborted", "Upload cancelled"));
+    signal?.addEventListener("abort", () => xhr.abort());
+    xhr.send(form);
+  });
+}

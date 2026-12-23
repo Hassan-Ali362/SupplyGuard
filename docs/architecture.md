@@ -1,0 +1,75 @@
+# Architecture
+
+## Components
+
+```
+ browser ──► web (Next.js, :3000) ──/api/*──► api (FastAPI) ──► Postgres
+                  streaming proxy                 │  enqueue
+                                                  ▼
+                                             Redis (queue, rate limits)
+                                                  │
+                                                  ▼
+                       storage volume ◄──── worker (Celery) ──► GitHub (fixed hosts)
+                       (archives)           workspaces volume (disposable)
+```
+
+| Service | Role | Network exposure |
+|---|---|---|
+| `web` | UI; `/api/*` route handler streams requests to the API | `127.0.0.1:3000` only |
+| `api` | HTTP API, auth, tenant scoping, upload intake | Compose network only |
+| `worker` | Runs scan pipelines | Compose network + outbound HTTPS (GitHub) |
+| `migrate` | `alembic upgrade head`, then exits | — |
+| `postgres`, `redis` | State, queue, rate-limit counters | Compose network only |
+
+`api`, `worker` and `migrate` share one image. Containers run as non-root with read-only
+root filesystems, all capabilities dropped and `no-new-privileges`; the worker also has
+memory, CPU and PID limits.
+
+### Why a route handler instead of `rewrites()`
+
+Next.js 16 buffers rewritten request bodies in memory and truncates them at 10 MB, which
+silently broke large uploads. `apps/web/src/app/api/[...path]/route.ts` streams bodies
+instead, strips hop-by-hop headers, and reads the API address at runtime.
+
+## Scan lifecycle
+
+1. **Intake (api).** Uploads stream to a temp file with a byte cap, are checked for the
+   ZIP signature, and are structurally validated (`inspect_zip`) *before* a repository or
+   scan row exists. Archives are content-addressed per organization
+   (`archives/<org>/<sha256>.zip`), so re-scans share one copy.
+2. **Queue.** The scan row is committed as `queued` with a `setup` event, then enqueued.
+   If the queue is down, the scan is marked failed with that reason rather than left queued.
+3. **Claim (worker).** `UPDATE … WHERE status='queued'` — exactly one delivery runs a scan.
+4. **Stages.** `fetch` (GitHub download, or the stored archive) → `extract` (defensive
+   extraction into a per-scan workspace) → `detect` (manifests, lockfiles, languages).
+   Each stage writes `started`/`completed` events with durations; failures write an
+   `error` event and a user-safe message. The workspace is always deleted.
+5. **Recovery.** On worker start, queued scans are re-enqueued (messages may have been
+   lost) and scans running longer than the hard time limit are marked `worker_lost`.
+
+The UI polls a scan only while it is `queued` or `running`; all progress shown comes from
+recorded events.
+
+## Data model (current)
+
+```
+users ─< memberships >─ organizations ─< repositories ─< scans ─< scan_events
+  │                          │                              └──< scan_manifests
+  └─< user_sessions          └─< audit_logs
+```
+
+* `scans.organization_id` is denormalised so tenant-scoped queries need no join.
+* Enumerations are stored as constrained `VARCHAR` with `CHECK` constraints.
+* A scan is a snapshot: later phases attach dependencies, findings and risk assessments
+  to a scan id, so history comparison and What-If simulation have a fixed baseline.
+
+## Key decisions
+
+| Decision | Rationale |
+|---|---|
+| Static analysis only; never install or execute repository code | Untrusted input. Dependency graphs will come from lockfiles, with registry metadata only where no lockfile exists (and labelled as predicted). |
+| Server-side sessions, httpOnly `SameSite=Lax` cookie, Origin check on unsafe methods | Same-origin app; revocable sessions; CSRF defence without tokens in JS. |
+| 404 (not 403) for other organizations' resources | IDs cannot be probed across tenants. |
+| One backend image, three roles | Shared models and settings; no drift between API and worker. |
+| OSV.dev as the primary vulnerability source (phase 2) | Aggregates GHSA and ecosystem databases, and the OpenSSF malicious-packages feed. |
+| Risk score computed by versioned, deterministic code | Reproducible and explainable; an LLM may explain it but never computes it. |
