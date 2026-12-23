@@ -22,13 +22,14 @@ from supplyguard.config import get_settings
 from supplyguard.db import session_scope
 from supplyguard.ingestion import IngestionError
 from supplyguard.ingestion.github import GitHubClient, GitHubRepoRef
-from supplyguard.ingestion.manifests import detect
+from supplyguard.ingestion.manifests import DetectedManifest, detect
 from supplyguard.ingestion.zip_safety import Limits, extract_zip
 from supplyguard.logging import log
 from supplyguard.models import Scan, ScanEvent, ScanManifest, ScanStatus, SourceType
+from supplyguard.scanning.analysis import analyse_dependencies, analyse_vulnerabilities
 from supplyguard.storage import archive_key, get_storage
 
-STAGES = ("fetch", "extract", "detect")
+STAGES = ("fetch", "extract", "detect", "dependencies", "vulnerabilities")
 
 
 def _event(
@@ -119,9 +120,16 @@ def run_scan(scan_id: uuid.UUID) -> None:
             with _stage(db, scan, "extract"):
                 source_root = _extract(db, scan, workspace)
             with _stage(db, scan, "detect"):
-                _detect(db, scan, source_root)
+                manifests = _detect(db, scan, source_root)
+            with _stage(db, scan, "dependencies"):
+                deps = analyse_dependencies(db, scan, source_root, manifests)
+            with _stage(db, scan, "vulnerabilities"):
+                advisories_complete = analyse_vulnerabilities(db, scan, deps)
 
-            scan.status = ScanStatus.COMPLETED
+            # PARTIAL: the scan finished, but some analysis could not be done, so missing
+            # findings must not be read as "no issues".
+            complete = deps.complete and advisories_complete
+            scan.status = ScanStatus.COMPLETED if complete else ScanStatus.PARTIAL
             scan.current_stage = None
             scan.finished_at = datetime.now(UTC)
             db.commit()
@@ -210,7 +218,7 @@ def _extract(db: Session, scan: Scan, workspace: Path) -> Path:
     return source_root
 
 
-def _detect(db: Session, scan: Scan, source_root: Path) -> None:
+def _detect(db: Session, scan: Scan, source_root: Path) -> list[DetectedManifest]:
     result = detect(source_root)
     db.add_all(
         ScanManifest(
@@ -233,3 +241,4 @@ def _detect(db: Session, scan: Scan, source_root: Path) -> None:
     )
     if result.truncated:
         _event(db, scan, "detect", "Manifest list truncated at the per-scan limit", level="warn")
+    return result.manifests

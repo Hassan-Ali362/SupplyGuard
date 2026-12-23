@@ -19,6 +19,7 @@ os.environ["SG_STORAGE_ROOT"] = str(_tmp / "storage")
 os.environ["SG_WORKSPACE_ROOT"] = str(_tmp / "workspaces")
 os.environ["SG_TRUST_PROXY_HEADERS"] = "false"
 
+import httpx  # noqa: E402
 import pytest  # noqa: E402
 from alembic import command  # noqa: E402
 from alembic.config import Config  # noqa: E402
@@ -64,6 +65,62 @@ def inline_scans(monkeypatch: pytest.MonkeyPatch) -> list:
 
     monkeypatch.setattr(dispatch, "enqueue_scan", run_now)
     return ran
+
+
+class FakeOsv:
+    """In-process stand-in for OSV.dev. Tests register advisory records and which
+    (name, version) pairs they match; `fail` makes every request answer 503."""
+
+    def __init__(self) -> None:
+        self.records: dict[str, dict] = {}
+        self.matches: dict[tuple[str, str], list[str]] = {}
+        self.fail = False
+        self.calls: list[str] = []
+
+    def add(self, record: dict, *matches: tuple[str, str]) -> None:
+        self.records[record["id"]] = record
+        for match in matches:
+            self.matches.setdefault(match, []).append(record["id"])
+
+    def handle(self, request: httpx.Request) -> httpx.Response:
+        import json
+
+        self.calls.append(f"{request.method} {request.url.path}")
+        if self.fail:
+            return httpx.Response(503)
+        if request.method == "POST" and request.url.path == "/v1/querybatch":
+            results = []
+            for q in json.loads(request.content)["queries"]:
+                ids = self.matches.get((q["package"]["name"], q["version"]), [])
+                vulns = [{"id": i, "modified": self.records[i]["modified"]} for i in ids]
+                results.append({"vulns": vulns} if vulns else {})
+            return httpx.Response(200, json={"results": results})
+        if request.method == "GET" and request.url.path.startswith("/v1/vulns/"):
+            record = self.records.get(request.url.path.rsplit("/", 1)[1])
+            return httpx.Response(200, json=record) if record else httpx.Response(404)
+        return httpx.Response(404)
+
+
+@pytest.fixture(autouse=True)
+def fake_osv(monkeypatch: pytest.MonkeyPatch) -> FakeOsv:
+    """No test reaches the real OSV.dev."""
+    from supplyguard.intel import osv
+
+    fake = FakeOsv()
+    original = osv.OsvClient.__init__
+
+    def init(self, base_url=None, transport=None, cache=None, cache_ttl=None):  # noqa: ANN001
+        original(
+            self,
+            base_url="https://osv.test",
+            transport=transport or httpx.MockTransport(fake.handle),
+            cache=cache,
+            cache_ttl=cache_ttl,
+        )
+
+    monkeypatch.setattr(osv.OsvClient, "__init__", init)
+    monkeypatch.setattr(osv.time, "sleep", lambda _s: None)
+    return fake
 
 
 @pytest.fixture

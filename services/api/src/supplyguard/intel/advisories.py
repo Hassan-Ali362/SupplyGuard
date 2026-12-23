@@ -1,0 +1,213 @@
+"""Turn OSV records into advisory rows and match them to installed packages.
+
+Everything here is deterministic. Severity comes from the advisory itself: the
+database's own label (e.g. GitHub's reviewed severity), else a CVSS v3 base score
+computed from the published vector, else "unknown". It is never guessed.
+"""
+
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Any
+
+from supplyguard.intel import cvss, semver
+
+SEVERITIES = ("critical", "high", "medium", "low", "unknown")
+SEVERITY_RANK = {s: i for i, s in enumerate(SEVERITIES)}
+
+_LABELS = {
+    "CRITICAL": "critical",
+    "HIGH": "high",
+    "MODERATE": "medium",
+    "MEDIUM": "medium",
+    "LOW": "low",
+}
+_TEXT_LIMIT = 20_000
+
+
+@dataclass
+class AdvisoryFields:
+    id: str
+    aliases: list[str]
+    summary: str | None
+    details: str | None
+    severity: str
+    severity_source: str | None
+    cvss_vector: str | None
+    cvss_score: float | None
+    cwe_ids: list[str]
+    is_malicious: bool
+    published: datetime | None
+    modified: datetime | None
+    withdrawn: datetime | None
+
+
+def _ts(value: Any) -> datetime | None:
+    if not isinstance(value, str):
+        return None
+    try:
+        return datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+
+
+def _strings(value: Any, limit: int = 64) -> list[str]:
+    if not isinstance(value, list):
+        return []
+    return [v[:128] for v in value if isinstance(v, str)][:limit]
+
+
+def _text(value: Any) -> str | None:
+    return value[:_TEXT_LIMIT] if isinstance(value, str) else None
+
+
+def is_malicious_id(vuln_id: str, aliases: list[str]) -> bool:
+    """OpenSSF malicious-packages entries are published under MAL- ids."""
+    return any(i.startswith("MAL-") for i in (vuln_id, *aliases))
+
+
+def normalise(record: dict[str, Any]) -> AdvisoryFields:
+    vuln_id = str(record["id"])
+    aliases = _strings(record.get("aliases"))
+    db_specific = record.get("database_specific") or {}
+
+    vector = None
+    for entry in record.get("severity") or []:
+        if isinstance(entry, dict) and entry.get("type") == "CVSS_V3":
+            vector = str(entry.get("score", ""))[:256] or None
+            break
+    score = cvss.base_score(vector) if vector else None
+
+    malicious = is_malicious_id(vuln_id, aliases)
+    label = _LABELS.get(str(db_specific.get("severity", "")).upper())
+    if malicious:
+        severity, source = "critical", "malicious-package"
+    elif label:
+        severity, source = label, "advisory-database"
+    elif score is not None:
+        # A 0.0 base score rates "none"; keep it in the lowest band rather than hide it.
+        severity, source = (cvss.rating(score) if score > 0 else "low"), "cvss-v3"
+    else:
+        severity, source = "unknown", None
+
+    return AdvisoryFields(
+        id=vuln_id,
+        aliases=aliases,
+        summary=_text(record.get("summary")),
+        details=_text(record.get("details")),
+        severity=severity,
+        severity_source=source,
+        cvss_vector=vector,
+        cvss_score=score,
+        cwe_ids=_strings(db_specific.get("cwe_ids")),
+        is_malicious=malicious,
+        published=_ts(record.get("published")),
+        modified=_ts(record.get("modified")),
+        withdrawn=_ts(record.get("withdrawn")),
+    )
+
+
+@dataclass
+class PackageMatch:
+    confirmed: bool | None  # our own range check: True, False, or None if not evaluable
+    fixed: list[str]
+    ranges: list[str]
+
+
+def match(record: dict[str, Any], ecosystem: str, name: str, version: str) -> PackageMatch:
+    """Re-check the advisory's affected ranges for this exact package locally.
+
+    OSV.dev already matched the version; this recovers the fixed versions from the
+    affected entry for this package only (advisories often cover several packages).
+    """
+    confirmed: bool | None = False
+    fixed: set[str] = set()
+    ranges: list[str] = []
+    for entry in record.get("affected") or []:
+        pkg = (entry or {}).get("package") or {}
+        if pkg.get("ecosystem") != ecosystem or pkg.get("name") != name:
+            continue
+        result = semver.evaluate(entry, version)
+        if result.affected:
+            confirmed = True
+            fixed.update(result.fixed)
+            ranges.extend(result.ranges)
+        elif result.affected is None and confirmed is False:
+            confirmed = None
+    ordered = sorted(fixed, key=lambda v: semver.parse(v) or semver.parse("0.0.0"))
+    return PackageMatch(confirmed, ordered, ranges)
+
+
+def remediation(
+    *,
+    name: str,
+    version: str,
+    fixed: list[str],
+    is_direct: bool,
+    malicious: bool,
+    dev_only: bool,
+    tool: str,
+) -> dict[str, Any]:
+    """Deterministic guidance. Never claims exploitability; never applied automatically."""
+    notes = [
+        "Presence of this package in the dependency tree does not show that the vulnerable "
+        "code is reachable or exploitable in this project."
+    ]
+    if dev_only:
+        notes.append(
+            "Only development dependencies bring this package in, so it is usually not "
+            "shipped to production. It can still run on developer and CI machines."
+        )
+    if malicious:
+        return {
+            "action": "remove",
+            "summary": f"Remove {name}@{version}: it is listed as a malicious package.",
+            "steps": [
+                f"Remove {name} (or the dependency that brings it in) from the project"
+                + (
+                    f", or move to {fixed[0]} or later, which this advisory does not list."
+                    if fixed
+                    else "."
+                ),
+                "Treat machines and CI runners that installed it as potentially "
+                "compromised: rotate credentials they could access.",
+            ],
+            "notes": notes,
+        }
+
+    override = {
+        "npm": f'"overrides": {{ "{name}": "{fixed[0] if fixed else "<fixed version>"}" }}',
+        "pnpm": f'"pnpm": {{ "overrides": {{ "{name}": "{fixed[0] if fixed else "<fixed>"}" }} }}',
+        "yarn": f'"resolutions": {{ "{name}": "{fixed[0] if fixed else "<fixed version>"}" }}',
+    }.get(tool)
+    if not fixed:
+        return {
+            "action": "no_fix",
+            "summary": f"No fixed version of {name} is published for this advisory.",
+            "steps": [
+                "Check whether the affected functionality is used, and consider replacing "
+                "the package or removing the dependency that brings it in.",
+            ],
+            "notes": notes,
+        }
+    target = fixed[0]
+    if is_direct:
+        return {
+            "action": "upgrade",
+            "target_version": target,
+            "summary": f"Upgrade {name} from {version} to {target} or later.",
+            "steps": [f"Update {name} to {target} or later in package.json and the lockfile."],
+            "notes": notes,
+        }
+    steps = [
+        f"Update the dependency that brings in {name} to a release that allows {target}, "
+        "then refresh the lockfile.",
+    ]
+    if override:
+        steps.append(f"Or pin it with {override} in package.json, then test the project.")
+    return {
+        "action": "upgrade_transitive",
+        "target_version": target,
+        "summary": f"{name} {version} is a transitive dependency; {target} fixes it.",
+        "steps": steps,
+        "notes": notes,
+    }

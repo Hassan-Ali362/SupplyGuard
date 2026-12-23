@@ -2,7 +2,11 @@
 // will replace this once the API surface settles).
 
 export type Role = "owner" | "admin" | "member" | "viewer";
-export type ScanStatus = "queued" | "running" | "completed" | "failed";
+/** "partial": the scan finished but some analysis could not run, so missing findings
+ * must not be read as "no issues". */
+export type ScanStatus = "queued" | "running" | "completed" | "partial" | "failed";
+export type Severity = "critical" | "high" | "medium" | "low" | "unknown";
+export const SEVERITIES: Severity[] = ["critical", "high", "medium", "low", "unknown"];
 export type SourceType = "zip" | "github";
 
 export interface Org {
@@ -29,6 +33,41 @@ export interface ScanBrief {
   created_at: string;
   started_at: string | null;
   finished_at: string | null;
+  vulnerability_summary: VulnerabilitySummary | null;
+}
+
+export interface VulnerabilitySummary {
+  status: "complete" | "incomplete" | "unavailable";
+  source: string;
+  checked_at?: string;
+  packages_checked: number;
+  findings?: number;
+  by_severity?: Record<Severity, number>;
+  vulnerable_packages?: number;
+  malicious?: number;
+  withdrawn_skipped?: number;
+  advisories_missing?: string[];
+}
+
+export interface LockfileReport {
+  path: string;
+  tool: string;
+  status: "parsed" | "error" | "unsupported" | "ignored";
+  message?: string;
+  packages?: number;
+  unresolved?: number;
+}
+
+export interface DependencySummary {
+  total: number;
+  direct: number;
+  transitive: number;
+  dev_only: number;
+  local: number;
+  projects: number;
+  lockfiles: LockfileReport[];
+  manifests_not_analysed: string[];
+  complete: boolean;
 }
 
 export interface Repository {
@@ -75,6 +114,8 @@ export interface ScanSummary {
   manifests_without_lockfile?: string[];
   skipped_directories?: string[];
   manifests_truncated?: boolean;
+  dependencies?: DependencySummary;
+  vulnerabilities?: VulnerabilitySummary;
 }
 
 export interface ScanDetail extends ScanBrief {
@@ -101,6 +142,104 @@ export interface Overview {
     repository_id: string;
     repository_name: string;
   }[];
+  findings: {
+    by_severity: Record<Severity, number>;
+    malicious: number;
+    vulnerable_packages: number;
+    repositories_affected: number;
+    scans_considered: number;
+    partial_scans: number;
+  };
+}
+
+export interface Remediation {
+  action: "upgrade" | "upgrade_transitive" | "no_fix" | "remove";
+  summary: string;
+  steps: string[];
+  notes: string[];
+  target_version?: string;
+}
+
+export interface Finding {
+  id: string;
+  scan_id: string;
+  kind: "vulnerability" | "malicious";
+  severity: Severity;
+  advisory: {
+    id: string;
+    summary: string | null;
+    aliases: string[];
+    cvss_score: number | null;
+    severity_source: string | null;
+  };
+  package: { name: string; version: string; ecosystem: string; is_direct: boolean; dev_only: boolean };
+  fixed_versions: string[];
+  affected_ranges: string[];
+  example_path: string[];
+  path_count: number;
+  remediation: Remediation;
+  repository: { id: string; name: string; source_type: SourceType } | null;
+}
+
+export interface FindingDetail extends Finding {
+  advisory: Finding["advisory"] & {
+    details: string | null;
+    cvss_vector: string | null;
+    cwe_ids: string[];
+    published: string | null;
+    modified: string | null;
+    references: { type: string; url: string }[];
+    source: string;
+  };
+  evidence: {
+    source: string;
+    range_check: "confirmed" | "not_confirmed" | "not_evaluable";
+    paths: string[][];
+    paths_truncated: boolean;
+    is_direct: boolean;
+    dev_only: boolean;
+    depth: number | null;
+    lockfiles: string[];
+    osv_modified?: string;
+  };
+  dependency_id: string;
+  created_at: string;
+}
+
+export interface Coverage {
+  scan_status: ScanStatus;
+  dependencies: "complete" | "incomplete" | "not_run";
+  vulnerabilities: "complete" | "incomplete" | "unavailable" | "not_run";
+  source: string | null;
+  checked_at: string | null;
+}
+
+export interface FindingPage {
+  items: Finding[];
+  total: number;
+  coverage: Coverage | null;
+}
+
+export interface Dependency {
+  id: string;
+  name: string;
+  version: string;
+  ecosystem: string;
+  purl: string | null;
+  is_direct: boolean;
+  is_local: boolean;
+  dev_only: boolean;
+  optional: boolean;
+  depth: number | null;
+  license: string | null;
+  sources: string[];
+  finding_count: number;
+  max_severity: Severity | null;
+}
+
+export interface DependencyPage {
+  items: Dependency[];
+  total: number;
 }
 
 export interface Ecosystem {
@@ -108,4 +247,5 @@ export interface Ecosystem {
   label: string;
   tools: string[];
   analysis_supported: boolean;
+  analysed_formats: string[];
 }

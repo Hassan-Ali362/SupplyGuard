@@ -5,7 +5,10 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ApiError, api } from "@/lib/api";
 import { useOrgStore } from "@/lib/org-store";
 import type {
+  DependencyPage,
   Ecosystem,
+  FindingDetail,
+  FindingPage,
   Me,
   Overview,
   Repository,
@@ -21,7 +24,60 @@ export const keys = {
   repo: (org: string, id: string) => ["org", org, "repo", id] as const,
   scan: (org: string, id: string) => ["org", org, "scan", id] as const,
   ecosystems: ["ecosystems"] as const,
+  scanFindings: (org: string, id: string, params: string) =>
+    ["org", org, "scan", id, "findings", params] as const,
+  scanDeps: (org: string, id: string, params: string) =>
+    ["org", org, "scan", id, "deps", params] as const,
+  findings: (org: string, params: string) => ["org", org, "findings", params] as const,
+  finding: (org: string, id: string) => ["org", org, "finding", id] as const,
 };
+
+/** Build a query string, dropping empty values; arrays become repeated keys. */
+export function qs(params: Record<string, string | number | boolean | string[] | null | undefined>) {
+  const sp = new URLSearchParams();
+  for (const [k, v] of Object.entries(params)) {
+    if (v === null || v === undefined || v === "") continue;
+    if (Array.isArray(v)) v.forEach((item) => sp.append(k, item));
+    else sp.set(k, String(v));
+  }
+  const s = sp.toString();
+  return s ? `?${s}` : "";
+}
+
+export function useScanFindings(org: string | null, scanId: string, query: string, enabled = true) {
+  return useQuery({
+    queryKey: keys.scanFindings(org ?? "", scanId, query),
+    queryFn: () => api<FindingPage>(`/orgs/${org}/scans/${scanId}/findings${query}`),
+    enabled: !!org && enabled,
+    placeholderData: (prev) => prev,
+  });
+}
+
+export function useScanDependencies(org: string | null, scanId: string, query: string, enabled = true) {
+  return useQuery({
+    queryKey: keys.scanDeps(org ?? "", scanId, query),
+    queryFn: () => api<DependencyPage>(`/orgs/${org}/scans/${scanId}/dependencies${query}`),
+    enabled: !!org && enabled,
+    placeholderData: (prev) => prev,
+  });
+}
+
+export function useOrgFindings(org: string | null, query: string) {
+  return useQuery({
+    queryKey: keys.findings(org ?? "", query),
+    queryFn: () => api<FindingPage>(`/orgs/${org}/findings${query}`),
+    enabled: !!org,
+    placeholderData: (prev) => prev,
+  });
+}
+
+export function useFinding(org: string | null, id: string) {
+  return useQuery({
+    queryKey: keys.finding(org ?? "", id),
+    queryFn: () => api<FindingDetail>(`/orgs/${org}/findings/${id}`),
+    enabled: !!org,
+  });
+}
 
 export function useMe() {
   return useQuery({

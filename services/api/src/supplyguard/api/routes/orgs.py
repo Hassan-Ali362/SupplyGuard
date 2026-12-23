@@ -4,8 +4,9 @@ from sqlalchemy.dialects.postgresql import distinct_on
 
 from supplyguard import ecosystems
 from supplyguard.api.deps import DB, Viewer
+from supplyguard.api.routes.findings import FINISHED, finding_totals
 from supplyguard.api.schemas import OverviewOut
-from supplyguard.models import Repository, Scan, ScanManifest, ScanStatus
+from supplyguard.models import Repository, Scan, ScanManifest
 
 router = APIRouter(tags=["organizations"])
 
@@ -33,10 +34,10 @@ def overview(membership: Viewer, db: DB) -> OverviewOut:
         ).all()
     )
 
-    # Ecosystems present in each repository's latest completed scan.
+    # Ecosystems present in each repository's latest finished scan.
     latest_completed = (
         select(Scan.id)
-        .where(Scan.organization_id == org_id, Scan.status == ScanStatus.COMPLETED)
+        .where(Scan.organization_id == org_id, Scan.status.in_(FINISHED))
         .ext(distinct_on(Scan.repository_id))
         .order_by(Scan.repository_id, Scan.created_at.desc())
         .subquery()
@@ -62,6 +63,7 @@ def overview(membership: Viewer, db: DB) -> OverviewOut:
         scans_total=sum(by_status.values()),
         scans_by_status={str(k): v for k, v in by_status.items()},
         ecosystems_detected=sorted(eco),
+        findings=finding_totals(db, org_id),
         recent_scans=[
             {
                 "id": str(r[0]),

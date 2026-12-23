@@ -95,6 +95,8 @@ class ScanBrief(ORM):
     created_at: datetime
     started_at: datetime | None
     finished_at: datetime | None
+    # Severity counts and coverage of the vulnerability stage, when it has run.
+    vulnerability_summary: dict[str, Any] | None = None
 
 
 class RepositoryOut(ORM):
@@ -151,9 +153,115 @@ class ScanDetail(ScanBrief):
     manifests: list[ManifestOut]
 
 
+class FindingTotals(BaseModel):
+    """Totals over each repository's latest finished (completed or partial) scan."""
+
+    by_severity: dict[str, int]
+    malicious: int
+    vulnerable_packages: int
+    repositories_affected: int
+    scans_considered: int
+    partial_scans: int  # results from these scans are incomplete
+
+
 class OverviewOut(BaseModel):
     repositories: int
     scans_total: int
     scans_by_status: dict[str, int]
     ecosystems_detected: list[str]
     recent_scans: list[dict[str, Any]]
+    findings: FindingTotals
+
+
+# -- Dependencies and findings ---------------------------------------------------------
+
+
+class PackageRef(BaseModel):
+    name: str
+    version: str
+    ecosystem: str
+    is_direct: bool
+    dev_only: bool
+
+
+class AdvisoryBrief(BaseModel):
+    id: str
+    summary: str | None
+    aliases: list[str]
+    cvss_score: float | None
+    severity_source: str | None
+
+
+class Reference(BaseModel):
+    type: str
+    url: str
+
+
+class AdvisoryDetail(AdvisoryBrief):
+    details: str | None
+    cvss_vector: str | None
+    cwe_ids: list[str]
+    published: datetime | None
+    modified: datetime | None
+    references: list[Reference]
+    source: str
+
+
+class FindingOut(BaseModel):
+    id: uuid.UUID
+    scan_id: uuid.UUID
+    kind: str
+    severity: str
+    advisory: AdvisoryBrief
+    package: PackageRef
+    fixed_versions: list[str]
+    affected_ranges: list[str]
+    example_path: list[str]
+    path_count: int
+    remediation: dict[str, Any]
+    repository: RepositoryRef | None = None
+
+
+class FindingDetail(FindingOut):
+    advisory: AdvisoryDetail
+    evidence: dict[str, Any]
+    dependency_id: uuid.UUID
+    created_at: datetime
+
+
+class Coverage(BaseModel):
+    """What the results cover, so an empty list is never mistaken for "no issues"."""
+
+    scan_status: ScanStatus
+    dependencies: str  # complete | incomplete | not_run
+    vulnerabilities: str  # complete | incomplete | unavailable | not_run
+    source: str | None
+    checked_at: str | None
+
+
+class FindingPage(BaseModel):
+    items: list[FindingOut]
+    total: int
+    coverage: Coverage | None = None
+
+
+class DependencyOut(BaseModel):
+    id: uuid.UUID
+    name: str
+    version: str
+    ecosystem: str
+    purl: str | None
+    is_direct: bool
+    is_local: bool
+    dev_only: bool
+    optional: bool
+    depth: int | None
+    license: str | None
+    sources: list[str]
+    finding_count: int
+    max_severity: str | None
+
+
+class DependencyPage(BaseModel):
+    items: list[DependencyOut]
+    total: int

@@ -25,6 +25,22 @@ GitHub's naming rules. URLs are built against `api.github.com`; the archive redi
 followed manually and only to `codeload.github.com`. The optional API token is never
 sent to the download host. (`test_github.py`)
 
+The vulnerability stage sends **only package names and versions** to the fixed OSV.dev
+API (`SG_OSV_API_URL`); never file contents or repository names. Advisory ids from
+responses are validated before being used in a URL, and response bodies are size-capped.
+
+## Third-party advisory content
+
+Advisory summaries, details and references come from public databases and are treated as
+untrusted: rendered as plain text (never HTML or Markdown), references limited to
+well-formed `http(s)` URLs opened with `rel="noopener noreferrer nofollow"`.
+
+## Lockfiles
+
+Lockfiles are parsed as data (JSON, `yaml` safe loader, a hand-written Yarn v1 reader),
+with size caps. Packages resolved from git, tarball URLs or local paths are kept in the
+graph but never looked up, since a registry advisory says nothing about them.
+
 ## Authentication and tenancy
 
 * argon2id password hashing; timing-equalised verification for unknown accounts.

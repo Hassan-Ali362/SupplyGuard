@@ -5,11 +5,13 @@ import Link from "next/link";
 
 import { EmptyState, ErrorState, PageHeader, Panel, Section } from "@/components/page";
 import { ScanStatusBadge } from "@/components/scan-status";
+import { SeverityDot } from "@/components/severity";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { errorMessage } from "@/lib/api";
 import { ECOSYSTEM_LABELS, timeAgo } from "@/lib/format";
 import { useEcosystems, useOrgId, useOverview } from "@/lib/queries";
+import type { Overview } from "@/lib/types";
 
 export default function OverviewPage() {
   const orgId = useOrgId();
@@ -47,6 +49,8 @@ export default function OverviewPage() {
       {overview.isError ? (
         <ErrorState message={errorMessage(overview.error)} onRetry={() => overview.refetch()} />
       ) : null}
+
+      <RiskSummary data={data} />
 
       <div className="grid grid-cols-2 gap-px overflow-hidden rounded-lg border bg-border md:grid-cols-4">
         {metrics.map((m) => (
@@ -142,12 +146,60 @@ export default function OverviewPage() {
               )}
             </Panel>
             <p className="text-xs leading-relaxed text-subtle">
-              Vulnerability analysis isn’t available for any ecosystem yet. Detected manifests are
-              recorded so analysis can run against each scan snapshot once it is.
+              Lockfiles of analysed ecosystems are checked against OSV.dev. Other ecosystems are
+              detected and recorded, but not yet checked for vulnerabilities.
             </p>
           </Section>
         </div>
       )}
+    </div>
+  );
+}
+
+function RiskSummary({ data }: { data: Overview | undefined }) {
+  const f = data?.findings;
+  const cells = [
+    { label: "Critical", value: f?.by_severity.critical, sev: "critical" as const, href: "/findings" },
+    { label: "High", value: f?.by_severity.high, sev: "high" as const, href: "/findings" },
+    { label: "Vulnerable packages", value: f?.vulnerable_packages, href: "/findings" },
+    {
+      label: "Malicious packages",
+      value: f?.malicious,
+      href: "/findings",
+      tone: (f?.malicious ?? 0) > 0 ? "text-sev-critical" : undefined,
+    },
+  ];
+  return (
+    <div className="space-y-2">
+      <div className="grid grid-cols-2 gap-px overflow-hidden rounded-lg border bg-border md:grid-cols-4">
+        {cells.map((c) => (
+          <Link
+            key={c.label}
+            href={c.href}
+            className="group bg-surface px-5 py-4 transition-colors hover:bg-surface-raised"
+          >
+            <div className="flex items-center gap-2 text-xs text-muted-foreground">
+              {c.sev ? <SeverityDot severity={c.sev} /> : null}
+              {c.label}
+            </div>
+            {f ? (
+              <div className={`tnum mt-2 text-2xl font-semibold ${c.tone ?? ""}`}>{c.value}</div>
+            ) : (
+              <Skeleton className="mt-3 h-6 w-10" />
+            )}
+          </Link>
+        ))}
+      </div>
+      {f ? (
+        <p className="text-xs text-subtle">
+          From the latest finished scan of {f.scans_considered} repositor
+          {f.scans_considered === 1 ? "y" : "ies"}
+          {f.partial_scans
+            ? `; ${f.partial_scans} had partial results, so these totals may be low`
+            : ""}
+          . Presence of a vulnerable package is not proof that it is exploitable.
+        </p>
+      ) : null}
     </div>
   );
 }

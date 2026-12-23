@@ -1,4 +1,4 @@
-import { CircleCheck, CircleDashed, CircleX, LoaderCircle } from "lucide-react";
+import { CircleAlert, CircleCheck, CircleDashed, CircleX, LoaderCircle } from "lucide-react";
 
 import type { ScanStatus } from "@/lib/types";
 import { cn } from "@/lib/utils";
@@ -7,6 +7,7 @@ const STYLES: Record<ScanStatus, { label: string; className: string; Icon: typeo
   queued: { label: "Queued", className: "text-muted-foreground", Icon: CircleDashed },
   running: { label: "Running", className: "text-signal", Icon: LoaderCircle },
   completed: { label: "Completed", className: "text-ok", Icon: CircleCheck },
+  partial: { label: "Partial results", className: "text-sev-medium", Icon: CircleAlert },
   failed: { label: "Failed", className: "text-sev-critical", Icon: CircleX },
 };
 

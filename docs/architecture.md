@@ -41,9 +41,14 @@ instead, strips hop-by-hop headers, and reads the API address at runtime.
    If the queue is down, the scan is marked failed with that reason rather than left queued.
 3. **Claim (worker).** `UPDATE … WHERE status='queued'` — exactly one delivery runs a scan.
 4. **Stages.** `fetch` (GitHub download, or the stored archive) → `extract` (defensive
-   extraction into a per-scan workspace) → `detect` (manifests, lockfiles, languages).
+   extraction into a per-scan workspace) → `detect` (manifests, lockfiles, languages) →
+   `dependencies` (lockfiles parsed into one deduplicated graph per scan; nothing is
+   installed or executed) → `vulnerabilities` (registry packages checked against OSV.dev;
+   advisories cached globally, findings stored per scan).
    Each stage writes `started`/`completed` events with durations; failures write an
    `error` event and a user-safe message. The workspace is always deleted.
+   A scan whose analysis could not fully run (advisory source unreachable, a supported
+   lockfile unparseable) ends as `partial`, so missing findings are never read as clean.
 5. **Recovery.** On worker start, queued scans are re-enqueued (messages may have been
    lost) and scans running longer than the hard time limit are marked `worker_lost`.
 
@@ -54,9 +59,17 @@ recorded events.
 
 ```
 users ─< memberships >─ organizations ─< repositories ─< scans ─< scan_events
-  │                          │                              └──< scan_manifests
-  └─< user_sessions          └─< audit_logs
+  │                          │                              ├──< scan_manifests
+  └─< user_sessions          └─< audit_logs                 ├──< dependencies ─< dependency_edges
+                                                            └──< findings >── advisories (global)
 ```
+
+* `dependencies` holds one row per package version (or project root) in a scan; edges keep
+  the requesting range and kind (prod/dev/optional/peer).
+* `advisories` is shared, non-tenant data: the OSV record as published (`raw`) plus the
+  normalised fields. It is re-fetched only when OSV reports a newer `modified` time.
+* `findings` link a dependency to an advisory with severity, fixed versions, the shortest
+  path, a capped list of all paths, and deterministic remediation text.
 
 * `scans.organization_id` is denormalised so tenant-scoped queries need no join.
 * Enumerations are stored as constrained `VARCHAR` with `CHECK` constraints.

@@ -2,7 +2,19 @@
 
 import { Check, CircleAlert, FileSearch, LoaderCircle, TriangleAlert, X } from "lucide-react";
 import Link from "next/link";
-import { useMemo, useState } from "react";
+import { useDeferredValue, useMemo, useState } from "react";
+
+import {
+  DEFAULT_FILTERS,
+  FindingFilterBar,
+  FindingsTable,
+  Pager,
+  PAGE_SIZE,
+  filterParams,
+} from "@/components/findings-table";
+import { SeverityBadge, SeverityCounts, coverageText } from "@/components/severity";
+import { Input } from "@/components/ui/input";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 
 import { EmptyState, ErrorState, PageHeader, Panel, Section } from "@/components/page";
 import { ScanStatusBadge } from "@/components/scan-status";
@@ -17,7 +29,14 @@ import {
 } from "@/components/ui/table";
 import { ApiError, errorMessage } from "@/lib/api";
 import { ECOSYSTEM_LABELS, bytes, dateTime, duration, shortSha } from "@/lib/format";
-import { useEcosystems, useOrgId, useScan } from "@/lib/queries";
+import {
+  qs,
+  useEcosystems,
+  useOrgId,
+  useScan,
+  useScanDependencies,
+  useScanFindings,
+} from "@/lib/queries";
 import type { ScanDetail, ScanEvent } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
@@ -25,7 +44,11 @@ const STAGES = [
   { id: "fetch", label: "Fetch", detail: "Obtain the source archive" },
   { id: "extract", label: "Extract", detail: "Unpack defensively" },
   { id: "detect", label: "Detect", detail: "Find manifests and languages" },
+  { id: "dependencies", label: "Dependencies", detail: "Parse lockfiles into a graph" },
+  { id: "vulnerabilities", label: "Advisories", detail: "Match against OSV.dev" },
 ] as const;
+
+const finished = (status: string) => status === "completed" || status === "partial";
 
 type StageState = "pending" | "running" | "done" | "failed";
 
@@ -113,7 +136,11 @@ export function ScanView({ scanId }: { scanId: string }) {
         </Section>
       </div>
 
-      {data.status === "completed" ? (
+      {data.status === "partial" ? <PartialNotice scan={data} /> : null}
+
+      {finished(data.status) ? <Analysis scan={data} /> : null}
+
+      {finished(data.status) ? (
         <>
           <Ecosystems scan={data} />
           <Warnings scan={data} />
@@ -131,7 +158,7 @@ export function ScanView({ scanId }: { scanId: string }) {
 function StageTrack({ scan }: { scan: ScanDetail }) {
   const states = stageStates(scan);
   return (
-    <ol className="grid grid-cols-3 gap-px overflow-hidden rounded-lg border bg-border">
+    <ol className="grid grid-cols-2 gap-px overflow-hidden rounded-lg border bg-border md:grid-cols-5">
       {STAGES.map(({ id, label, detail }, i) => {
         const { state, ms } = states[id];
         return (
@@ -222,7 +249,7 @@ const LANG_COLORS = ["bg-chart-1", "bg-chart-2", "bg-chart-3", "bg-chart-4", "bg
 
 function Languages({ scan }: { scan: ScanDetail }) {
   const langs = scan.summary.languages ?? [];
-  if (scan.status !== "completed") {
+  if (!finished(scan.status)) {
     return (
       <Panel className="px-4 py-6 text-center text-sm text-muted-foreground">
         Available when the scan completes.
@@ -277,7 +304,7 @@ function Ecosystems({ scan }: { scan: ScanDetail }) {
   return (
     <Section
       title="Ecosystems"
-      description="Detection only. Vulnerability analysis isn’t available for any ecosystem yet."
+      description="Ecosystems marked “Analysed” have their lockfiles checked for known advisories; the rest are detected only."
     >
       <Panel>
         {ecosystems.length === 0 ? (
@@ -339,8 +366,8 @@ function Warnings({ scan }: { scan: ScanDetail }) {
       title: `${unlocked.length} manifest${unlocked.length === 1 ? "" : "s"} without a lockfile`,
       body: (
         <>
-          Without a lockfile the exact transitive dependency versions can’t be determined, so later
-          dependency analysis of these will be approximate:{" "}
+          Without a lockfile the installed versions can’t be determined, so these were not checked
+          for vulnerabilities (SupplyGuard does not guess versions from ranges):{" "}
           <span className="font-mono text-xs">{unlocked.slice(0, 6).join(", ")}</span>
           {unlocked.length > 6 ? ` and ${unlocked.length - 6} more` : ""}.
         </>
@@ -444,7 +471,7 @@ function EventLog({ events }: { events: ScanEvent[] }) {
           <time className="tnum shrink-0 text-subtle" dateTime={e.created_at}>
             {new Date(e.created_at).toLocaleTimeString("en", { hour12: false })}
           </time>
-          <span className="w-14 shrink-0 text-muted-foreground">{e.stage}</span>
+          <span className="w-24 shrink-0 truncate text-muted-foreground">{e.stage}</span>
           <span
             className={cn(
               "min-w-0 break-words",
@@ -457,5 +484,286 @@ function EventLog({ events }: { events: ScanEvent[] }) {
         </div>
       ))}
     </Panel>
+  );
+}
+
+function PartialNotice({ scan }: { scan: ScanDetail }) {
+  const vulns = scan.summary.vulnerabilities;
+  const deps = scan.summary.dependencies;
+  const reasons: string[] = [];
+  if (vulns?.status === "unavailable")
+    reasons.push("The vulnerability database (OSV.dev) could not be reached, so no packages were checked.");
+  if (vulns?.status === "incomplete")
+    reasons.push("Some matching advisories could not be retrieved.");
+  if (deps && !deps.complete)
+    reasons.push("One or more lockfiles could not be parsed; their packages were not checked.");
+  return (
+    <Panel className="flex gap-3 border-sev-medium/30 px-4 py-3">
+      <TriangleAlert className="mt-0.5 size-4 shrink-0 text-sev-medium" aria-hidden />
+      <div className="space-y-1 text-sm">
+        <p className="font-medium">Partial results — absence of findings does not mean absence of risk</p>
+        {reasons.map((r) => (
+          <p key={r} className="text-muted-foreground">
+            {r}
+          </p>
+        ))}
+        <p className="text-muted-foreground">Rescan the repository to try again.</p>
+      </div>
+    </Panel>
+  );
+}
+
+function Analysis({ scan }: { scan: ScanDetail }) {
+  const deps = scan.summary.dependencies;
+  const vulns = scan.summary.vulnerabilities;
+  if (!deps) return null; // scans from before dependency analysis existed
+  const stats: [string, React.ReactNode][] = [
+    ["Packages", deps.total.toLocaleString()],
+    ["Direct", deps.direct.toLocaleString()],
+    ["Transitive", deps.transitive.toLocaleString()],
+    ["Dev only", deps.dev_only.toLocaleString()],
+    [
+      "Vulnerable",
+      vulns?.status === "unavailable" ? (
+        <span className="text-unknown">Unknown</span>
+      ) : (
+        (vulns?.vulnerable_packages ?? 0).toLocaleString()
+      ),
+    ],
+    [
+      "Malicious",
+      vulns?.status === "unavailable" ? (
+        <span className="text-unknown">Unknown</span>
+      ) : (
+        <span className={cn((vulns?.malicious ?? 0) > 0 && "text-sev-critical")}>
+          {(vulns?.malicious ?? 0).toLocaleString()}
+        </span>
+      ),
+    ],
+  ];
+  return (
+    <Section
+      title="Dependency risk"
+      description={
+        <>
+          {coverageText(vulns?.status, vulns?.findings)}
+          {vulns?.checked_at ? ` · checked ${dateTime(vulns.checked_at)} against ${vulns.source}` : ""}
+          . A listed advisory means the package version is present, not that its vulnerable code is
+          reachable from this project.
+        </>
+      }
+      actions={vulns?.by_severity ? <SeverityCounts counts={vulns.by_severity} /> : null}
+    >
+      <div className="grid grid-cols-3 gap-px overflow-hidden rounded-lg border bg-border md:grid-cols-6">
+        {stats.map(([k, v]) => (
+          <div key={k} className="bg-surface px-4 py-3">
+            <p className="text-xs text-muted-foreground">{k}</p>
+            <p className="tnum mt-1 text-lg font-semibold">{v}</p>
+          </div>
+        ))}
+      </div>
+      <Lockfiles scan={scan} />
+      <Tabs defaultValue="findings">
+        <TabsList>
+          <TabsTrigger value="findings">Findings</TabsTrigger>
+          <TabsTrigger value="dependencies">Dependencies</TabsTrigger>
+        </TabsList>
+        <TabsContent value="findings">
+          <ScanFindings scan={scan} />
+        </TabsContent>
+        <TabsContent value="dependencies">
+          <ScanDependencies scan={scan} />
+        </TabsContent>
+      </Tabs>
+    </Section>
+  );
+}
+
+const LOCK_STATUS: Record<string, string> = {
+  parsed: "text-ok",
+  error: "text-sev-critical",
+  unsupported: "text-sev-medium",
+  ignored: "text-muted-foreground",
+};
+
+function Lockfiles({ scan }: { scan: ScanDetail }) {
+  const lockfiles = scan.summary.dependencies?.lockfiles ?? [];
+  if (!lockfiles.length) {
+    return (
+      <Panel className="px-4 py-3 text-sm text-muted-foreground">
+        No npm, pnpm or Yarn lockfile found, so no dependencies were analysed.
+      </Panel>
+    );
+  }
+  return (
+    <Panel className="divide-y">
+      {lockfiles.map((l) => (
+        <div key={l.path} className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 px-4 py-2 text-sm">
+          <span className="min-w-0 truncate font-mono text-xs" title={l.path}>
+            {l.path}
+          </span>
+          <span className="flex items-center gap-3 text-xs">
+            {l.status === "parsed" ? (
+              <span className="tnum text-muted-foreground">
+                {l.packages?.toLocaleString()} packages
+                {l.unresolved ? ` · ${l.unresolved} missing from lockfile` : ""}
+              </span>
+            ) : (
+              <span className="text-muted-foreground">{l.message}</span>
+            )}
+            <span className={cn("capitalize", LOCK_STATUS[l.status])}>{l.status}</span>
+          </span>
+        </div>
+      ))}
+    </Panel>
+  );
+}
+
+function ScanFindings({ scan }: { scan: ScanDetail }) {
+  const orgId = useOrgId();
+  const [filters, setFilters] = useState(DEFAULT_FILTERS);
+  const deferred = useDeferredValue(filters);
+  const findings = useScanFindings(orgId, scan.id, qs(filterParams(deferred)));
+  const unavailable = scan.summary.vulnerabilities?.status === "unavailable";
+  return (
+    <div className="space-y-3 pt-2">
+      <FindingFilterBar value={filters} onChange={setFilters} />
+      <Panel>
+        {findings.isError ? (
+          <p className="px-4 py-6 text-sm text-sev-critical">{errorMessage(findings.error)}</p>
+        ) : (
+          <FindingsTable
+            items={findings.data?.items}
+            loading={findings.isFetching}
+            empty={
+              unavailable
+                ? "No vulnerability data: the advisory source was unreachable during this scan."
+                : filters.severity.length || filters.q || !filters.includeDev
+                  ? "No findings match these filters."
+                  : "No known advisories matched the packages in this scan."
+            }
+          />
+        )}
+        <Pager
+          page={filters.page}
+          total={findings.data?.total ?? 0}
+          onPage={(page) => setFilters({ ...filters, page })}
+        />
+      </Panel>
+    </div>
+  );
+}
+
+function ScanDependencies({ scan }: { scan: ScanDetail }) {
+  const orgId = useOrgId();
+  const [q, setQ] = useState("");
+  const [scope, setScope] = useState<"all" | "direct" | "vulnerable" | "dev">("all");
+  const [page, setPage] = useState(0);
+  const deferredQ = useDeferredValue(q);
+  const query = qs({
+    q: deferredQ.trim() || undefined,
+    direct: scope === "direct" ? true : undefined,
+    vulnerable: scope === "vulnerable" ? true : undefined,
+    dev_only: scope === "dev" ? true : undefined,
+    limit: PAGE_SIZE,
+    offset: page * PAGE_SIZE,
+  });
+  const deps = useScanDependencies(orgId, scan.id, query);
+  return (
+    <div className="space-y-3 pt-2">
+      <div className="flex flex-wrap items-center gap-2">
+        <Input
+          value={q}
+          onChange={(e) => {
+            setQ(e.target.value);
+            setPage(0);
+          }}
+          placeholder="Filter packages"
+          aria-label="Filter packages"
+          maxLength={100}
+          className="h-8 w-56 text-sm"
+        />
+        <div className="flex gap-1" role="group" aria-label="Scope">
+          {(["all", "direct", "vulnerable", "dev"] as const).map((s) => (
+            <button
+              key={s}
+              type="button"
+              onClick={() => {
+                setScope(s);
+                setPage(0);
+              }}
+              aria-pressed={scope === s}
+              className={cn(
+                "rounded-md border px-2 py-1 text-xs capitalize transition-colors",
+                scope === s
+                  ? "border-signal/40 bg-signal/10 text-foreground"
+                  : "text-muted-foreground hover:text-foreground",
+              )}
+            >
+              {s === "dev" ? "Dev only" : s}
+            </button>
+          ))}
+        </div>
+      </div>
+      <Panel className={cn(deps.isFetching && "opacity-70")}>
+        {deps.isError ? (
+          <p className="px-4 py-6 text-sm text-sev-critical">{errorMessage(deps.error)}</p>
+        ) : !deps.data ? (
+          <div className="px-4 py-3">
+            <Skeleton className="h-4 w-1/2" />
+          </div>
+        ) : deps.data.items.length === 0 ? (
+          <p className="px-4 py-8 text-center text-sm text-muted-foreground">No packages match.</p>
+        ) : (
+          <Table>
+            <TableHeader>
+              <TableRow className="hover:bg-transparent">
+                <TableHead className="pl-4">Package</TableHead>
+                <TableHead>Relation</TableHead>
+                <TableHead className="text-right">Depth</TableHead>
+                <TableHead>License</TableHead>
+                <TableHead className="pr-4 text-right">Advisories</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {deps.data.items.map((d) => (
+                <TableRow key={d.id}>
+                  <TableCell className="max-w-[360px] truncate pl-4 font-mono text-xs" title={d.purl ?? d.name}>
+                    {d.name}
+                    <span className="text-muted-foreground">@{d.version}</span>
+                  </TableCell>
+                  <TableCell className="text-xs text-muted-foreground">
+                    {d.is_local ? "Local / non-registry" : d.is_direct ? "Direct" : "Transitive"}
+                    {d.dev_only ? " · dev" : ""}
+                    {d.optional ? " · optional" : ""}
+                  </TableCell>
+                  <TableCell className="tnum text-right text-xs text-muted-foreground">
+                    {d.depth ?? "—"}
+                  </TableCell>
+                  <TableCell className="max-w-[140px] truncate text-xs text-muted-foreground">
+                    {d.license ?? "—"}
+                  </TableCell>
+                  <TableCell className="pr-4 text-right">
+                    {d.is_local ? (
+                      <span className="text-xs text-muted-foreground" title="Not published to the registry, so not looked up">
+                        Not checked
+                      </span>
+                    ) : d.max_severity ? (
+                      <span className="inline-flex items-center gap-2">
+                        <span className="tnum text-xs">{d.finding_count}</span>
+                        <SeverityBadge severity={d.max_severity} />
+                      </span>
+                    ) : (
+                      <span className="text-xs text-muted-foreground">—</span>
+                    )}
+                  </TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        )}
+        <Pager page={page} total={deps.data?.total ?? 0} onPage={setPage} />
+      </Panel>
+    </div>
   );
 }

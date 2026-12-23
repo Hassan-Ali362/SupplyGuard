@@ -6,6 +6,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 
 import { EmptyState, ErrorState, PageHeader, Panel } from "@/components/page";
 import { ScanStatusBadge } from "@/components/scan-status";
+import { SeverityCounts } from "@/components/severity";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import {
@@ -95,6 +96,7 @@ export function RepositoryList() {
                 <TableHead className="pl-4">Name</TableHead>
                 <TableHead>Source</TableHead>
                 <TableHead>Latest scan</TableHead>
+                <TableHead>Known advisories</TableHead>
                 <TableHead className="pr-4 text-right">Last scanned</TableHead>
               </TableRow>
             </TableHeader>
@@ -123,6 +125,9 @@ export function RepositoryList() {
                       <span className="text-xs text-muted-foreground">Never scanned</span>
                     )}
                   </TableCell>
+                  <TableCell>
+                    <AdvisoryCell repo={repo} />
+                  </TableCell>
                   <TableCell className="pr-4 text-right text-xs text-muted-foreground">
                     {timeAgo(repo.latest_scan?.created_at)}
                   </TableCell>
@@ -134,6 +139,14 @@ export function RepositoryList() {
       </Panel>
     </div>
   );
+}
+
+function AdvisoryCell({ repo }: { repo: Repository }) {
+  const v = repo.latest_scan?.vulnerability_summary;
+  if (!v) return <span className="text-xs text-muted-foreground">—</span>;
+  if (v.status === "unavailable") return <span className="text-xs text-unknown">Unknown</span>;
+  if (!v.findings) return <span className="text-xs text-muted-foreground">None known</span>;
+  return <SeverityCounts counts={v.by_severity ?? {}} />;
 }
 
 export function SourceLabel({ repo }: { repo: Repository }) {

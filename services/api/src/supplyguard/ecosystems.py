@@ -13,12 +13,24 @@ class Ecosystem:
     label: str
     tools: tuple[str, ...]
     analysis_supported: bool = False
+    # Lockfile formats whose packages are actually checked, when analysis is supported.
+    analysed_formats: tuple[str, ...] = ()
 
 
 ECOSYSTEMS: dict[str, Ecosystem] = {
     e.id: e
     for e in [
-        Ecosystem("npm", "npm / pnpm / Yarn", ("npm", "pnpm", "yarn", "bun")),
+        Ecosystem(
+            "npm",
+            "npm / pnpm / Yarn",
+            ("npm", "pnpm", "yarn", "bun"),
+            analysis_supported=True,
+            analysed_formats=(
+                "package-lock.json / npm-shrinkwrap.json (v1-v3)",
+                "pnpm-lock.yaml (v6, v9)",
+                "yarn.lock (Yarn Classic v1)",
+            ),
+        ),
         Ecosystem(
             "pypi",
             "Python (pip, Poetry, uv, Pipenv)",

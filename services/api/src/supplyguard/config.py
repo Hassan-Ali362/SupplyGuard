@@ -44,6 +44,13 @@ class Settings(BaseSettings):
 
     scan_time_limit_seconds: int = 900
 
+    # Vulnerability intelligence. Only package names and versions are sent to OSV.dev.
+    osv_api_url: str = "https://api.osv.dev"
+    osv_timeout_seconds: float = 30.0
+    osv_cache_ttl_seconds: int = 6 * 3600
+    # Lockfiles larger than this are reported and skipped rather than parsed.
+    max_lockfile_bytes: int = 50 * 1024 * 1024
+
     # Rate limits: (requests, window seconds)
     rate_login: tuple[int, int] = (10, 300)
     rate_register: tuple[int, int] = (5, 3600)

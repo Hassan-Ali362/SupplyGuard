@@ -18,6 +18,7 @@ dependencies = [
   "httpx>=0.29,<1",
   "structlog>=26.1,<27",
   "python-multipart>=0.0.37,<1",
+  "pyyaml>=6.0.2,<7",
 ]
 
 [project.optional-dependencies]

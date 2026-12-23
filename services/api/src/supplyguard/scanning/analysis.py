@@ -1,0 +1,441 @@
+"""Dependency and vulnerability stages of the scan pipeline.
+
+Lockfiles are read as data only; nothing is installed or executed. A package.json
+without a lockfile is reported, not analysed: guessing the installed versions from
+ranges would produce findings for versions that may not be installed.
+"""
+
+import json
+import posixpath
+import uuid
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+from sqlalchemy import insert, select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.orm import Session
+
+from supplyguard.config import get_settings
+from supplyguard.deps.graph import Ident, ScanGraph, merge
+from supplyguard.deps.model import LockfileError, LockGraph
+from supplyguard.deps.npm import parse_package_lock
+from supplyguard.deps.pnpm import parse_pnpm_lock
+from supplyguard.deps.yarn import parse_yarn_lock
+from supplyguard.ingestion.manifests import DetectedManifest
+from supplyguard.intel import advisories
+from supplyguard.intel.osv import OsvClient, OsvUnavailable
+from supplyguard.logging import log
+from supplyguard.models import Advisory, Dependency, DependencyEdge, Finding, Scan, ScanEvent
+from supplyguard.security.ratelimit import get_redis
+
+_MAX_PACKAGE_JSON_BYTES = 5 * 1024 * 1024
+_NAME_MAX, _VERSION_MAX = 214, 128
+_MAX_NOTES = 50
+
+
+@dataclass
+class DependencyResult:
+    graph: ScanGraph
+    ids: dict[Ident, uuid.UUID]
+    tools: dict[str, str]  # lockfile path -> tool
+    complete: bool  # every supported lockfile parsed
+    lockfiles: list[dict[str, Any]] = field(default_factory=list)
+
+
+def _event(db: Session, scan: Scan, stage: str, message: str, level: str = "info", **data: Any):
+    db.add(ScanEvent(scan_id=scan.id, stage=stage, level=level, message=message, data=data))
+
+
+def _read_json(path: Path) -> dict[str, Any] | None:
+    try:
+        if path.stat().st_size > _MAX_PACKAGE_JSON_BYTES:
+            return None
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _parse_one(
+    source_root: Path, lockfile: DetectedManifest, package_jsons: list[str]
+) -> LockGraph:
+    full = source_root / lockfile.path
+    if lockfile.size_bytes > get_settings().max_lockfile_bytes:
+        raise LockfileError(f"{lockfile.path} is larger than the lockfile size limit")
+    try:
+        text = full.read_text(encoding="utf-8-sig")
+    except UnicodeDecodeError as exc:
+        raise LockfileError(f"{lockfile.path} is not UTF-8 text") from exc
+    directory = posixpath.dirname(lockfile.path)
+    package_json = _read_json(full.parent / "package.json")
+
+    if lockfile.tool == "npm":
+        return parse_package_lock(text, lockfile.path, package_json)
+    if lockfile.tool == "pnpm":
+        return parse_pnpm_lock(text, lockfile.path)
+    if lockfile.tool == "yarn":
+        prefix = f"{directory}/" if directory else ""
+        nested: dict[str, dict[str, Any]] = {}
+        for pj in package_jsons:
+            if pj.startswith(prefix) and pj != f"{prefix}package.json":
+                member_dir = posixpath.dirname(pj[len(prefix) :])
+                if (manifest := _read_json(source_root / pj)) is not None:
+                    nested[member_dir] = manifest
+        return parse_yarn_lock(text, lockfile.path, package_json, nested)
+    raise LockfileError(
+        f"{lockfile.path}: {lockfile.tool} lockfiles are not supported yet", unsupported=True
+    )
+
+
+def analyse_dependencies(
+    db: Session, scan: Scan, source_root: Path, manifests: list[DetectedManifest]
+) -> DependencyResult:
+    npm_files = [m for m in manifests if m.ecosystem == "npm"]
+    lockfiles = [m for m in npm_files if m.kind == "lockfile"]
+    package_jsons = [m.path for m in npm_files if m.kind == "manifest"]
+    # npm prefers npm-shrinkwrap.json over package-lock.json in the same directory.
+    shrinkwrap_dirs = {
+        posixpath.dirname(m.path) for m in lockfiles if m.path.endswith("npm-shrinkwrap.json")
+    }
+
+    graphs: list[LockGraph] = []
+    report: list[dict[str, Any]] = []
+    complete = True
+    for lockfile in lockfiles:
+        directory = posixpath.dirname(lockfile.path)
+        if lockfile.path.endswith("package-lock.json") and directory in shrinkwrap_dirs:
+            report.append(
+                {
+                    "path": lockfile.path,
+                    "tool": lockfile.tool,
+                    "status": "ignored",
+                    "message": "npm-shrinkwrap.json in the same directory takes precedence",
+                }
+            )
+            continue
+        try:
+            graph = _parse_one(source_root, lockfile, package_jsons)
+        except LockfileError as exc:
+            status = "unsupported" if exc.unsupported else "error"
+            complete = complete and exc.unsupported
+            report.append(
+                {
+                    "path": lockfile.path,
+                    "tool": lockfile.tool,
+                    "status": status,
+                    "message": exc.message,
+                }
+            )
+            _event(db, scan, "dependencies", exc.message, level="warn", lockfile=lockfile.path)
+            continue
+        except Exception:
+            log.exception("lockfile.parse_crashed", lockfile=lockfile.path)
+            complete = False
+            message = f"{lockfile.path} could not be parsed"
+            report.append(
+                {
+                    "path": lockfile.path,
+                    "tool": lockfile.tool,
+                    "status": "error",
+                    "message": message,
+                }
+            )
+            _event(db, scan, "dependencies", message, level="warn", lockfile=lockfile.path)
+            continue
+        graphs.append(graph)
+        packages = sum(1 for p in graph.packages.values() if not p.local)
+        report.append(
+            {
+                "path": lockfile.path,
+                "tool": graph.tool,
+                "status": "parsed",
+                "packages": packages,
+                "unresolved": len(graph.unresolved),
+            }
+        )
+        for note in graph.notes[:_MAX_NOTES]:
+            _event(db, scan, "dependencies", note, level="warn", lockfile=lockfile.path)
+        if graph.unresolved:
+            _event(
+                db,
+                scan,
+                "dependencies",
+                f"{lockfile.path}: {len(graph.unresolved)} dependencies are declared but not "
+                "present in the lockfile (the lockfile may be out of date)",
+                level="warn",
+                lockfile=lockfile.path,
+                examples=graph.unresolved[:20],
+            )
+
+    sg = merge(graphs)
+    skipped = [
+        n for n in sg.nodes.values() if len(n.name) > _NAME_MAX or len(n.version) > _VERSION_MAX
+    ]
+    for node in skipped:
+        del sg.nodes[node.ident]
+    if skipped:
+        complete = False
+        _event(
+            db,
+            scan,
+            "dependencies",
+            f"Skipped {len(skipped)} entries with names or versions too long to be valid",
+            level="warn",
+        )
+
+    ids = {ident: uuid.uuid4() for ident in sg.nodes}
+    rows = [
+        {
+            "id": ids[n.ident],
+            "scan_id": scan.id,
+            "ecosystem": "npm",
+            "name": n.name,
+            "version": n.version,
+            "purl": n.purl("npm"),
+            "is_root": n.is_root,
+            "is_local": n.is_local,
+            "is_direct": n.is_direct,
+            "dev_only": n.dev_only,
+            "optional": n.optional,
+            "depth": n.depth,
+            "license": n.license,
+            "integrity": n.integrity if n.integrity and len(n.integrity) <= 256 else None,
+            "sources": sorted(n.sources),
+        }
+        for n in sg.nodes.values()
+    ]
+    for start in range(0, len(rows), 2000):
+        db.execute(insert(Dependency), rows[start : start + 2000])
+    edge_rows = [
+        {
+            "scan_id": scan.id,
+            "parent_id": ids[p],
+            "child_id": ids[c],
+            "kind": kind,
+            "spec": spec[:256] if spec else None,
+        }
+        for (p, c), (kind, spec) in sg.edges.items()
+        if p in ids and c in ids
+    ]
+    for start in range(0, len(edge_rows), 5000):
+        db.execute(insert(DependencyEdge), edge_rows[start : start + 5000])
+
+    registry = [n for n in sg.nodes.values() if not n.is_local]
+    without_lock = [
+        m
+        for m in (scan.summary or {}).get("manifests_without_lockfile", [])
+        if m.endswith("package.json")
+    ]
+    scan.summary = {
+        **(scan.summary or {}),
+        "dependencies": {
+            "total": len(registry),
+            "direct": sum(1 for n in registry if n.is_direct),
+            "transitive": sum(1 for n in registry if not n.is_direct),
+            "dev_only": sum(1 for n in registry if n.dev_only),
+            "local": sum(1 for n in sg.nodes.values() if n.is_local and not n.is_root),
+            "projects": len(sg.roots),
+            "lockfiles": report,
+            "manifests_not_analysed": without_lock[:200],
+            "complete": complete,
+        },
+    }
+    _event(
+        db,
+        scan,
+        "dependencies",
+        f"Resolved {len(registry)} npm packages from {len(graphs)} lockfile(s)",
+        packages=len(registry),
+        lockfiles=len(graphs),
+    )
+    if without_lock:
+        _event(
+            db,
+            scan,
+            "dependencies",
+            f"{len(without_lock)} package.json file(s) have no lockfile; their dependencies "
+            "were not analysed because the installed versions are unknown",
+            level="warn",
+            paths=without_lock[:20],
+        )
+    return DependencyResult(
+        graph=sg,
+        ids=ids,
+        tools={g.lockfile: g.tool for g in graphs},
+        complete=complete,
+        lockfiles=report,
+    )
+
+
+def _parse_ts(value: str) -> datetime | None:
+    try:
+        return datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except (ValueError, AttributeError):
+        return None
+
+
+def _load_advisories(db: Session, client: OsvClient, wanted: dict[str, str]) -> dict[str, Advisory]:
+    """Advisories by id; reuses stored records unless OSV reports a newer revision."""
+    stored = {a.id: a for a in db.scalars(select(Advisory).where(Advisory.id.in_(list(wanted))))}
+    stale = []
+    for vuln_id, modified in wanted.items():
+        row = stored.get(vuln_id)
+        remote = _parse_ts(modified)
+        if row is None or (remote and (row.modified is None or remote > row.modified)):
+            stale.append(vuln_id)
+    for record in client.vulnerabilities(stale).values():
+        fields = advisories.normalise(record)
+        values = {
+            **fields.__dict__,
+            "source": "osv",
+            "raw": record,
+            "fetched_at": datetime.now(UTC),
+        }
+        db.execute(
+            pg_insert(Advisory)
+            .values(**values)
+            .on_conflict_do_update(
+                index_elements=[Advisory.id], set_={k: v for k, v in values.items() if k != "id"}
+            )
+        )
+    db.flush()
+    db.expire_all()
+    return {a.id: a for a in db.scalars(select(Advisory).where(Advisory.id.in_(list(wanted))))}
+
+
+def analyse_vulnerabilities(db: Session, scan: Scan, deps: DependencyResult) -> bool:
+    """Returns False if the advisory source could not be fully consulted."""
+    sg = deps.graph
+    packages = {("npm", n.name, n.version): n for n in sg.nodes.values() if not n.is_local}
+    started = datetime.now(UTC)
+    try:
+        with OsvClient(cache=get_redis()) as client:
+            hits = client.query(packages)
+            wanted = {v["id"]: v.get("modified", "") for vs in hits.values() for v in vs}
+            records = _load_advisories(db, client, wanted)
+    except OsvUnavailable as exc:
+        log.warning("osv.unavailable", scan_id=str(scan.id), error=str(exc))
+        db.rollback()
+        scan.summary = {
+            **(scan.summary or {}),
+            "vulnerabilities": {
+                "status": "unavailable",
+                "source": "osv.dev",
+                "packages_checked": 0,
+            },
+        }
+        _event(
+            db,
+            scan,
+            "vulnerabilities",
+            "The vulnerability database (OSV.dev) could not be reached. No vulnerability "
+            "results are available for this scan; this does not mean none exist.",
+            level="error",
+        )
+        return False
+
+    counts = dict.fromkeys(advisories.SEVERITIES, 0)
+    findings = 0
+    malicious = 0
+    vulnerable: set[uuid.UUID] = set()
+    missing: set[str] = set()
+    withdrawn = 0
+    for key, vulns in hits.items():
+        node = packages[key]
+        dep_id = deps.ids.get(node.ident)
+        if dep_id is None:
+            continue
+        paths = None
+        for vuln in vulns:
+            advisory = records.get(vuln["id"])
+            if advisory is None:
+                missing.add(vuln["id"])
+                continue
+            if advisory.withdrawn is not None:
+                withdrawn += 1
+                continue
+            if paths is None:
+                paths = sg.path_info(node.ident)
+            check = advisories.match(advisory.raw, "npm", node.name, node.version)
+            tool = deps.tools.get(min(node.sources), "npm") if node.sources else "npm"
+            label = {i: sg.nodes[i].label for p in paths.paths for i in p}
+            db.add(
+                Finding(
+                    organization_id=scan.organization_id,
+                    scan_id=scan.id,
+                    dependency_id=dep_id,
+                    advisory_id=advisory.id,
+                    kind="malicious" if advisory.is_malicious else "vulnerability",
+                    severity=advisory.severity,
+                    fixed_versions=check.fixed[:20],
+                    affected_ranges=check.ranges[:20],
+                    example_path=[sg.nodes[i].label for i in paths.shortest],
+                    path_count=paths.count,
+                    evidence={
+                        "source": "osv.dev",
+                        "osv_modified": vuln.get("modified"),
+                        "range_check": {
+                            True: "confirmed",
+                            False: "not_confirmed",
+                            None: "not_evaluable",
+                        }[check.confirmed],
+                        "paths": [[label[i] for i in p] for p in paths.paths],
+                        "paths_truncated": paths.truncated,
+                        "is_direct": node.is_direct,
+                        "dev_only": node.dev_only,
+                        "depth": node.depth,
+                        "lockfiles": sorted(node.sources),
+                    },
+                    remediation=advisories.remediation(
+                        name=node.name,
+                        version=node.version,
+                        fixed=check.fixed,
+                        is_direct=node.is_direct,
+                        malicious=advisory.is_malicious,
+                        dev_only=node.dev_only,
+                        tool=tool,
+                    ),
+                )
+            )
+            findings += 1
+            counts[advisory.severity] += 1
+            malicious += advisory.is_malicious
+            vulnerable.add(dep_id)
+
+    complete = not missing
+    scan.summary = {
+        **(scan.summary or {}),
+        "vulnerabilities": {
+            "status": "complete" if complete else "incomplete",
+            "source": "osv.dev",
+            "checked_at": started.isoformat(),
+            "packages_checked": len(packages),
+            "findings": findings,
+            "by_severity": counts,
+            "vulnerable_packages": len(vulnerable),
+            "malicious": malicious,
+            "withdrawn_skipped": withdrawn,
+            "advisories_missing": sorted(missing)[:50],
+        },
+    }
+    _event(
+        db,
+        scan,
+        "vulnerabilities",
+        f"Checked {len(packages)} packages against OSV.dev: {findings} findings in "
+        f"{len(vulnerable)} packages",
+        findings=findings,
+        packages=len(packages),
+    )
+    if missing:
+        _event(
+            db,
+            scan,
+            "vulnerabilities",
+            f"{len(missing)} advisories matched but could not be retrieved",
+            level="warn",
+            ids=sorted(missing)[:20],
+        )
+    return complete
