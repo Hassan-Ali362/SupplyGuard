@@ -1,5 +1,7 @@
 """Celery application. Start with: celery -A supplyguard.worker worker"""
 
+import threading
+import time
 import uuid
 
 from celery import Celery
@@ -39,6 +41,21 @@ def run_scan_task(scan_id: str) -> None:
     run_scan(uuid.UUID(scan_id))
 
 
+def _watch_scans() -> None:
+    from supplyguard.logging import log
+    from supplyguard.scanning.liveness import BEAT_SECONDS
+    from supplyguard.scanning.pipeline import fail_dead_scans
+
+    suspects: set[uuid.UUID] = set()
+    while True:
+        try:
+            suspects = fail_dead_scans(suspects)
+        except Exception:
+            log.exception("scan.watch_failed")
+            suspects = set()
+        time.sleep(BEAT_SECONDS * 2)
+
+
 @worker_ready.connect
 def _recover(**_: object) -> None:
     """Close out scans orphaned by a dead worker and re-enqueue queued scans whose
@@ -47,6 +64,8 @@ def _recover(**_: object) -> None:
     from supplyguard.scanning.pipeline import recover_scans
 
     configure_logging(settings.log_level)
+    # A scan cut off by a crash still looks alive for up to a minute, so keep checking.
+    threading.Thread(target=_watch_scans, name="scan-watch", daemon=True).start()
     try:
         requeue = recover_scans()
     except Exception:

@@ -31,6 +31,7 @@ from supplyguard.scanning.analysis import (
     analyse_vulnerabilities,
     score_scan,
 )
+from supplyguard.scanning.liveness import heartbeat, is_alive
 from supplyguard.scanning.scanners import build_sbom, scan_code, scan_secrets
 from supplyguard.storage import archive_key, get_storage
 
@@ -45,6 +46,8 @@ STAGES = (
     "vulnerabilities",
     "score",
 )
+
+INTERRUPTED = "The scan was interrupted because its worker stopped. Start a new scan to retry."
 
 
 def _event(
@@ -99,8 +102,32 @@ def recover_scans() -> list[uuid.UUID]:
             if scan.status == ScanStatus.QUEUED:
                 requeue.append(scan.id)
             elif _abandoned(scan):
-                _fail(db, scan, "worker_lost", "The worker running this scan stopped unexpectedly")
+                _fail(db, scan, "worker_lost", INTERRUPTED)
     return requeue
+
+
+def fail_dead_scans(suspects: set[uuid.UUID]) -> set[uuid.UUID]:
+    """Fail running scans that nothing is working on any more. Call it repeatedly, passing
+    back the returned set: a scan is only failed when its heartbeat is missing on two
+    checks in a row, so one that is just resuming (the computer slept) is left alone."""
+    missing: set[uuid.UUID] = set()
+    with session_scope() as db:
+        running = db.scalars(select(Scan.id).where(Scan.status == ScanStatus.RUNNING)).all()
+        for scan_id in running:
+            if is_alive(scan_id) is not False:
+                continue
+            if scan_id not in suspects:
+                missing.add(scan_id)
+                continue
+            scan = db.scalar(
+                select(Scan)
+                .where(Scan.id == scan_id, Scan.status == ScanStatus.RUNNING)
+                .with_for_update(skip_locked=True)
+            )
+            if scan is not None:
+                log.warning("scan.worker_lost", scan_id=str(scan_id))
+                _fail(db, scan, "worker_lost", INTERRUPTED)
+    return missing
 
 
 def run_scan(scan_id: uuid.UUID) -> None:
@@ -123,52 +150,57 @@ def run_scan(scan_id: uuid.UUID) -> None:
             if scan.status == ScanStatus.RUNNING and _abandoned(scan):
                 # Redelivered after the worker running it died. Close it out rather than
                 # leaving it "running" forever.
-                _fail(db, scan, "worker_lost", "The worker running this scan stopped unexpectedly")
+                _fail(db, scan, "worker_lost", INTERRUPTED)
             return
         log.info("scan.started", scan_id=str(scan_id))
 
-        try:
-            shutil.rmtree(workspace, ignore_errors=True)
-            workspace.mkdir(parents=True)
-            with _stage(db, scan, "fetch"):
-                _fetch(db, scan, workspace)
-            with _stage(db, scan, "extract"):
-                source_root = _extract(db, scan, workspace)
-            with _stage(db, scan, "detect"):
-                manifests = _detect(db, scan, source_root)
-            with _stage(db, scan, "secrets"):
-                secrets_complete = scan_secrets(db, scan)
-            with _stage(db, scan, "code"):
-                code_complete = scan_code(db, scan)
-            with _stage(db, scan, "sbom"):
-                sbom_complete = build_sbom(db, scan)
-            with _stage(db, scan, "dependencies"):
-                deps = analyse_dependencies(db, scan, source_root, manifests)
-            with _stage(db, scan, "vulnerabilities"):
-                advisories_complete = analyse_vulnerabilities(db, scan, deps)
-            with _stage(db, scan, "score"):
-                score_scan(db, scan, deps)
+        with heartbeat(scan_id):
+            _run_stages(db, scan, workspace)
 
-            # PARTIAL: the scan finished, but some analysis could not be done, so missing
-            # findings must not be read as "no issues".
-            complete = all(
-                (deps.complete, advisories_complete, secrets_complete, code_complete, sbom_complete)
-            )
-            scan.status = ScanStatus.COMPLETED if complete else ScanStatus.PARTIAL
-            scan.current_stage = None
-            scan.finished_at = datetime.now(UTC)
-            db.commit()
-            log.info("scan.completed", scan_id=str(scan_id))
-        except IngestionError as exc:
-            log.info("scan.rejected", scan_id=str(scan_id), code=exc.code)
-            _fail(db, scan, exc.code, exc.message)
-        except SoftTimeLimitExceeded:
-            _fail(db, scan, "timeout", "The scan exceeded its time limit and was stopped")
-        except Exception:
-            log.exception("scan.crashed", scan_id=str(scan_id))
-            _fail(db, scan, "internal_error", "The scan failed because of an internal error")
-        finally:
-            shutil.rmtree(workspace, ignore_errors=True)
+
+def _run_stages(db: Session, scan: Scan, workspace: Path) -> None:
+    try:
+        shutil.rmtree(workspace, ignore_errors=True)
+        workspace.mkdir(parents=True)
+        with _stage(db, scan, "fetch"):
+            _fetch(db, scan, workspace)
+        with _stage(db, scan, "extract"):
+            source_root = _extract(db, scan, workspace)
+        with _stage(db, scan, "detect"):
+            manifests = _detect(db, scan, source_root)
+        with _stage(db, scan, "secrets"):
+            secrets_complete = scan_secrets(db, scan)
+        with _stage(db, scan, "code"):
+            code_complete = scan_code(db, scan)
+        with _stage(db, scan, "sbom"):
+            sbom_complete = build_sbom(db, scan)
+        with _stage(db, scan, "dependencies"):
+            deps = analyse_dependencies(db, scan, source_root, manifests)
+        with _stage(db, scan, "vulnerabilities"):
+            advisories_complete = analyse_vulnerabilities(db, scan, deps)
+        with _stage(db, scan, "score"):
+            score_scan(db, scan, deps)
+
+        # PARTIAL: the scan finished, but some analysis could not be done, so missing
+        # findings must not be read as "no issues".
+        complete = all(
+            (deps.complete, advisories_complete, secrets_complete, code_complete, sbom_complete)
+        )
+        scan.status = ScanStatus.COMPLETED if complete else ScanStatus.PARTIAL
+        scan.current_stage = None
+        scan.finished_at = datetime.now(UTC)
+        db.commit()
+        log.info("scan.completed", scan_id=str(scan.id))
+    except IngestionError as exc:
+        log.info("scan.rejected", scan_id=str(scan.id), code=exc.code)
+        _fail(db, scan, exc.code, exc.message)
+    except SoftTimeLimitExceeded:
+        _fail(db, scan, "timeout", "The scan exceeded its time limit and was stopped")
+    except Exception:
+        log.exception("scan.crashed", scan_id=str(scan.id))
+        _fail(db, scan, "internal_error", "The scan failed because of an internal error")
+    finally:
+        shutil.rmtree(workspace, ignore_errors=True)
 
 
 def _fetch(db: Session, scan: Scan, workspace: Path) -> None:

@@ -8,7 +8,8 @@ from sqlalchemy import select
 
 from supplyguard.db import session_scope
 from supplyguard.models import Scan, ScanEvent, ScanStatus
-from supplyguard.scanning.pipeline import recover_scans, run_scan
+from supplyguard.scanning.liveness import heartbeat, is_alive
+from supplyguard.scanning.pipeline import fail_dead_scans, recover_scans, run_scan
 from supplyguard.storage import get_storage
 from tests.conftest import register
 from tests.zipfactory import build_zip
@@ -115,3 +116,31 @@ def test_recover_scans(client: TestClient, monkeypatch) -> None:  # noqa: ANN001
     assert recover_scans() == [queued]
     assert _get(dead).error_code == "worker_lost"
     assert _get(live).status == ScanStatus.RUNNING
+
+
+def test_interrupted_scan_is_failed_after_two_missed_checks(
+    client: TestClient, monkeypatch
+) -> None:  # noqa: ANN001
+    _, dead = _queued_scan(client, monkeypatch, "d")
+    _, live = _queued_scan(client, monkeypatch, "l")
+    for scan_id in (dead, live):
+        _set(scan_id, status=ScanStatus.RUNNING, started_at=datetime.now(UTC))
+
+    with heartbeat(live):
+        suspects = fail_dead_scans(set())
+        assert suspects == {dead} and _get(dead).status == ScanStatus.RUNNING
+        assert fail_dead_scans(suspects) == set()
+        assert _get(live).status == ScanStatus.RUNNING
+    assert _get(dead).error_code == "worker_lost"
+    assert "Start a new scan" in (_get(dead).error_message or "")
+    assert is_alive(live) is False
+
+
+def test_scans_are_not_failed_when_redis_cannot_answer(client: TestClient, monkeypatch) -> None:  # noqa: ANN001
+    from supplyguard.scanning import pipeline
+
+    _, scan_id = _queued_scan(client, monkeypatch, "r")
+    _set(scan_id, status=ScanStatus.RUNNING, started_at=datetime.now(UTC))
+    monkeypatch.setattr(pipeline, "is_alive", lambda _id: None)
+    assert fail_dead_scans({scan_id}) == set()
+    assert _get(scan_id).status == ScanStatus.RUNNING
