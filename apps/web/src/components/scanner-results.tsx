@@ -20,9 +20,9 @@ import { qs, useOrgId, useScanCode, useScanSbom, useScanSecrets } from "@/lib/qu
 import type { LicenseCategory, ScanDetail } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
-const missing = (status: string) => status === "failed" || status === "unavailable";
+export const missing = (status: string) => status === "failed" || status === "unavailable";
 
-function Message({ children, error }: { children: React.ReactNode; error?: boolean }) {
+export function Message({ children, error }: { children: React.ReactNode; error?: boolean }) {
   return (
     <p className={cn("px-4 py-6 text-center text-sm text-muted-foreground", error && "text-sev-critical")}>
       {children}
@@ -184,7 +184,7 @@ export function CodeSection({ scan }: { scan: ScanDetail }) {
   );
 }
 
-const LICENSES: Record<LicenseCategory, string> = {
+export const LICENSES: Record<LicenseCategory, string> = {
   network_copyleft: "Network copyleft",
   strong_copyleft: "Strong copyleft",
   weak_copyleft: "Weak copyleft",

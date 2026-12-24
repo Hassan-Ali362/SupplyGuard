@@ -41,7 +41,7 @@ Tests: [`services/api/tests/test_risk.py`](../services/api/tests/test_risk.py).
    - **Not enough data** (score `null`): no supported lockfile was analysed.
    - **Unavailable** (score `null`): the advisory source was unreachable.
    - **Lower bound** (shown as `≥ N`): analysis was incomplete, for example a requirements file
-     has entries without an exact version, a lockfile format is not supported yet, a lockfile
+     has entries without an exact version, a manifest has dependencies but no lockfile, a lockfile format is not supported yet, a lockfile
      failed to parse or some advisories could not be fetched.
    - **Complete:** none of the above.
 
@@ -63,7 +63,7 @@ The score does not cover:
 - source code weaknesses (SAST);
 - licences;
 - container images;
-- ecosystems other than npm (npm, pnpm, Yarn v1) and Python.
+- ecosystems other than npm (npm, pnpm, Yarn v1), Python, Go and Rust.
 
 Every stored score lists these gaps in `not_covered`, and the UI shows them next to the
 score.

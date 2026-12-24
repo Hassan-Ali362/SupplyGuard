@@ -4,8 +4,8 @@ A software supply chain security analyzer. It ingests a repository (ZIP upload o
 GitHub URL), takes an immutable snapshot of it, and analyses what the software is built
 from and what that exposes it to.
 
-> **Status: phases 0–3, and most of 4 (secrets, code checks, SBOM, Python).** Ingestion, scan orchestration, authentication and tenant
-> isolation, and **npm-family and Python dependency analysis against OSV.dev** work end to end.
+> **Status: phases 0–3, and 4 (secrets, code checks, SBOM, licence policies, Python, Go and Rust).** Ingestion, scan orchestration, authentication and tenant
+> isolation, and **npm-family, Python, Go and Rust dependency analysis against OSV.dev** work end to end.
 > Other ecosystems are detected but not yet analysed, and the UI says so. No finding is
 > ever shown that a real advisory source did not produce. See [Roadmap](#roadmap).
 
@@ -19,10 +19,13 @@ from and what that exposes it to.
 | Scan jobs | Celery worker; real stage events (fetch → extract → detect → secrets → code → sbom → dependencies → vulnerabilities → score) drive the progress UI. Atomic claim, worker-loss detection, re-queue on worker start. |
 | npm dependency graph | `package-lock.json` / `npm-shrinkwrap.json` v1–v3 (Node-style nested resolution, workspaces, aliases), `pnpm-lock.yaml` v6 and v9 (workspaces, peer variants), `yarn.lock` Yarn Classic v1 (workspaces). Direct vs transitive, dev-only, depth, every path to each package (capped). Yarn Berry and `bun.lock` are reported as not yet supported. A `package.json` without a lockfile is reported, not guessed. |
 | Python dependency graph | `poetry.lock`, `uv.lock` (version 1), `pdm.lock`, `Pipfile.lock` and pinned `requirements*.txt` (with `-r`/`-c` includes), using PEP 440 version ordering. Requirements without an exact version are listed as not checked, never guessed, and make the score a lower bound. `Pipfile.lock` and requirements files do not record what pulls a package in, so its parent is shown as unknown. Whether a requirements file is dev-only is inferred from its name. |
+| Go and Rust dependencies | `go.mod` (complete from Go 1.17; older files list only part of the tree, and the scan says so) and `Cargo.lock` with workspaces, dev-only status read from `Cargo.toml`. `go.mod` does not record what pulls an indirect module in or which modules only tests use, and the Go standard library is not checked. `Cargo.lock` covers all platforms and features, so it can list crates a build does not use. RustSec notices such as "unmaintained" are listed separately and not scored. |
 | Risk score | Deterministic 0–100 dependency risk score with a stored, line-by-line explanation, documented in [docs/risk-score.md](docs/risk-score.md). Unknown coverage gives "unknown" or a lower bound, never a reassuring 0. |
 | Secret detection | Gitleaks in an isolated, network-less container. Reports file, line, rule and whether the rule matches a known format or a generic pattern. Values are redacted inside the scanner and never stored. Git history is not scanned. |
 | Code checks (SAST) | Semgrep with SupplyGuard's own 25 rules for JavaScript, TypeScript and Python, such as code, command and SQL injection. Shows severity, confidence, CWE, the matched lines (possible secrets hidden) and a fix. Each file is analysed on its own, so problems that span files are missed. `node_modules`, `vendor`, `site-packages` and minified files are skipped. |
 | SBOM | Syft inventory of every ecosystem it recognises, searchable by name and licence, with CycloneDX and SPDX export. Components are grouped by licence type as an aid, not legal advice. Listing a component is not a vulnerability check. |
+| Licence policy | Per workspace: allow, review or refuse each licence group, with exceptions for single licences. Applied to every scan, old and new. Nothing is judged until a policy is saved. Syft works offline from lockfiles, so many Python, Go and Rust components have no licence data. |
+| SBOM comparison | Components added, removed or updated since the previous scan of a repository, or any other scan of it, with licence changes. |
 | Attack graph | Interactive React Flow graph of every path from the project to each vulnerable package. It is laid out by dependency depth (very large graphs are cut to shortest paths, and say so), can include or hide dev-only packages, and lists each package's advisories. |
 | Vulnerabilities & malicious packages | Every registry package checked against OSV.dev (GHSA, OpenSSF malicious packages and more). Severity comes from the advisory's own rating, else its CVSS v3 vector, else "unknown". Fixed versions, affected ranges, dependency paths and deterministic remediation text per finding. If OSV.dev is unreachable the scan is marked **partial**, never clean. |
 | Detection | Manifests, lockfiles and container files for npm/pnpm/Yarn/Bun, Python (pip/Poetry/uv/Pipenv/PDM), Maven/Gradle, NuGet, Go, Cargo, Composer, Bundler, Docker/Compose; language breakdown; manifests lacking a lockfile are flagged. Detection is **not** analysis. |
@@ -95,8 +98,8 @@ docs/                architecture and security notes
 | 3 | Deterministic, explainable risk score; React Flow attack graph | ✅ |
 | 4a | Isolated scanner container: Gitleaks secrets, Semgrep code checks, Syft SBOM, licence groups | ✅ |
 | 4b | Python dependencies checked for vulnerabilities (Poetry, uv, PDM, Pipenv, pip) | ✅ |
-| 4c | Licence policies, SBOM comparison between scans, further ecosystems | next |
-| 5 | What-If simulation (remove / upgrade / replace / parent update / resolve criticals), remediation patches | |
+| 4c | Go and Rust dependencies, licence policies, SBOM comparison between scans | ✅ |
+| 5 | What-If simulation (remove / upgrade / replace / parent update / resolve criticals), remediation patches | next |
 | 6 | Malicious-package intelligence | |
 | 7 | AI Security Analyst (provider-independent; Groq adapter first) | |
 | 8 | Policies, monitoring, webhooks, posture timeline, container scanning | |

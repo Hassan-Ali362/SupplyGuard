@@ -219,6 +219,52 @@ export type LicenseCategory =
   | "unrecognised"
   | "unknown";
 
+export type LicenseAction = "allow" | "review" | "deny";
+
+export interface LicensePolicy {
+  configured: boolean;
+  rules: Record<LicenseCategory, LicenseAction> | null;
+  /** Lower-case licence id to action; takes precedence over the rules. */
+  exceptions: Record<string, LicenseAction>;
+  updated_at: string | null;
+}
+
+export interface LicenseCheck {
+  configured: boolean;
+  status: ToolStatus;
+  counts: Partial<Record<LicenseAction, number>>;
+  items: (ComponentPage["items"][number] & { action: LicenseAction })[];
+  total: number;
+}
+
+export type ChangeKind = "added" | "removed" | "updated";
+
+export interface ComparedScan {
+  id: string;
+  created_at: string;
+  commit_sha: string | null;
+  components: number;
+  tool_version: string | null;
+}
+
+export interface Comparison {
+  status: "ok" | "no_base" | "unavailable";
+  base: ComparedScan | null;
+  target: ComparedScan;
+  complete: boolean;
+  counts: Partial<Record<ChangeKind, number>>;
+  items: {
+    kind: ChangeKind;
+    package_type: string | null;
+    name: string;
+    before: string[];
+    after: string[];
+    licenses_before: string[];
+    licenses_after: string[];
+  }[];
+  total: number;
+}
+
 export interface SecretPage {
   items: {
     id: string;

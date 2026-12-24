@@ -1,6 +1,7 @@
 """Coarse licence categories for SPDX identifiers. A sorting aid, not legal advice."""
 
 import re
+from collections.abc import Callable
 
 CATEGORIES = (
     "network_copyleft",
@@ -46,7 +47,18 @@ def _identifier(value: str) -> str:
     return next((c for prefix, c in _PREFIXES if key.startswith(prefix)), "unrecognised")
 
 
-def _expression(value: str) -> str:
+def _any_applies(categories: list[str]) -> str:
+    # An unrecognised alternative never makes a recognised one look worse or better.
+    known = [c for c in categories if c != "unrecognised"]
+    return max(known or categories, key=CATEGORIES.index)
+
+
+def _evaluate[T](
+    value: str,
+    identifier: Callable[[str], T],
+    all_apply: Callable[[list[T]], T],
+    any_applies: Callable[[list[T]], T],
+) -> T:
     """OR lets the user choose, so the least restrictive side counts; AND binds both.
     AND takes precedence over OR, as in SPDX."""
     tokens = _TOKEN.findall(value)
@@ -55,7 +67,7 @@ def _expression(value: str) -> str:
     def peek() -> str | None:
         return tokens[pos].upper() if pos < len(tokens) else None
 
-    def atom() -> str:
+    def atom() -> T:
         nonlocal pos
         if pos >= len(tokens):
             raise ValueError("incomplete expression")
@@ -69,35 +81,39 @@ def _expression(value: str) -> str:
             return inner
         if word == ")" or word.upper() in ("AND", "OR", "WITH"):
             raise ValueError("unexpected word")
-        category = _identifier(word)
+        result = identifier(word)
         if peek() == "WITH":  # an exception; keep the base licence's category
             pos += 2
             if pos > len(tokens):
                 raise ValueError("incomplete exception")
-        return category
+        return result
 
-    def conjunction() -> str:
+    def conjunction() -> T:
         nonlocal pos
         parts = [atom()]
         while peek() == "AND":
             pos += 1
             parts.append(atom())
-        return _all_apply(parts)
+        return all_apply(parts)
 
-    def alternatives() -> str:
+    def alternatives() -> T:
         nonlocal pos
         parts = [conjunction()]
         while peek() == "OR":
             pos += 1
             parts.append(conjunction())
-        # An unrecognised alternative never makes a recognised one look worse or better.
-        known = [p for p in parts if p != "unrecognised"]
-        return max(known or parts, key=CATEGORIES.index)
+        return any_applies(parts)
 
     result = alternatives()
     if pos != len(tokens):
         raise ValueError("trailing tokens")
     return result
+
+
+def _expression(value: str) -> str:
+    if len(value) > 512:
+        return "unrecognised"
+    return _evaluate(value, _identifier, _all_apply, _any_applies)
 
 
 def categorise(licenses: list[str]) -> str:
@@ -107,7 +123,44 @@ def categorise(licenses: list[str]) -> str:
     found = []
     for value in licenses:
         try:
-            found.append(_expression(value) if len(value) <= 512 else "unrecognised")
+            found.append(_expression(value))
         except (ValueError, RecursionError):
             found.append("unrecognised")
     return _all_apply(found)
+
+
+# -- Policies --------------------------------------------------------------------------
+
+ACTIONS = ("allow", "review", "deny")  # least to most strict
+
+
+def decide(licenses: list[str], rules: dict[str, str], exceptions: dict[str, str]) -> str:
+    """What a policy says about a component. `rules` maps every category to an action and
+    `exceptions` maps single licence ids (lower case) to one, which takes precedence.
+
+    With "A OR B" the least strict action counts, as the user may choose; otherwise every
+    licence applies and the strictest action counts."""
+
+    def identifier(word: str) -> str:
+        return exceptions.get(word.lower()) or rules[_identifier(word)]
+
+    def strictest(actions: list[str]) -> str:
+        return max(actions, key=ACTIONS.index)
+
+    def mildest(actions: list[str]) -> str:
+        return min(actions, key=ACTIONS.index)
+
+    if not licenses:
+        return rules["unknown"]
+    found = []
+    for value in licenses:
+        if (exact := exceptions.get(value.lower())) is not None:
+            found.append(exact)  # also covers names that are not SPDX ids
+            continue
+        try:
+            if len(value) > 512:
+                raise ValueError("too long")
+            found.append(_evaluate(value, identifier, strictest, mildest))
+        except (ValueError, RecursionError):
+            found.append(rules["unrecognised"])
+    return strictest(found)

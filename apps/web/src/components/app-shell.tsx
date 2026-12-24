@@ -1,6 +1,6 @@
 "use client";
 
-import { ChevronsUpDown, FolderGit2, LayoutDashboard, LogOut, ShieldAlert } from "lucide-react";
+import { ChevronsUpDown, FolderGit2, LayoutDashboard, LogOut, Scale, ShieldAlert } from "lucide-react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { Suspense, useEffect } from "react";
@@ -24,6 +24,7 @@ const NAV = [
   { href: "/", label: "Overview", icon: LayoutDashboard },
   { href: "/repositories", label: "Repositories", icon: FolderGit2 },
   { href: "/findings", label: "Findings", icon: ShieldAlert },
+  { href: "/licences", label: "Licence policy", icon: Scale },
 ];
 
 export function AppShell({ children }: { children: React.ReactNode }) {

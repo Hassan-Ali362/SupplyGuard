@@ -7,11 +7,14 @@ import { useOrgStore } from "@/lib/org-store";
 import type {
   AttackGraph,
   CodeFindingPage,
+  Comparison,
   ComponentPage,
   DependencyPage,
   Ecosystem,
   FindingDetail,
   FindingPage,
+  LicenseCheck,
+  LicensePolicy,
   Me,
   Overview,
   Repository,
@@ -108,6 +111,32 @@ export function useScanSbom(org: string | null, scanId: string, query: string) {
     queryFn: () => api<ComponentPage>(`/orgs/${org}/scans/${scanId}/sbom${query}`),
     enabled: !!org,
     placeholderData: (prev) => prev,
+  });
+}
+
+export function useScanLicenses(org: string | null, scanId: string, query: string) {
+  return useQuery({
+    queryKey: ["org", org ?? "", "scan", scanId, "licenses", query] as const,
+    queryFn: () => api<LicenseCheck>(`/orgs/${org}/scans/${scanId}/licenses${query}`),
+    enabled: !!org,
+    placeholderData: (prev) => prev,
+  });
+}
+
+export function useScanComparison(org: string | null, scanId: string, query: string) {
+  return useQuery({
+    queryKey: ["org", org ?? "", "scan", scanId, "compare", query] as const,
+    queryFn: () => api<Comparison>(`/orgs/${org}/scans/${scanId}/compare${query}`),
+    enabled: !!org,
+    placeholderData: (prev) => prev,
+  });
+}
+
+export function useLicensePolicy(org: string | null) {
+  return useQuery({
+    queryKey: ["org", org ?? "", "license-policy"] as const,
+    queryFn: () => api<LicensePolicy>(`/orgs/${org}/license-policy`),
+    enabled: !!org,
   });
 }
 
@@ -221,6 +250,19 @@ export function useRescan(org: string | null, repoId: string) {
   return useMutation({
     mutationFn: () =>
       api<ScanBrief>(`/orgs/${org}/repositories/${repoId}/scans`, { method: "POST" }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["org", org] }),
+  });
+}
+
+/** Saves the policy, or removes it when given null. */
+export function useSaveLicensePolicy(org: string | null) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async (policy: Pick<LicensePolicy, "rules" | "exceptions"> | null) => {
+      const path = `/orgs/${org}/license-policy`;
+      if (policy) await api<LicensePolicy>(path, { method: "PUT", json: policy });
+      else await api<void>(path, { method: "DELETE" });
+    },
     onSuccess: () => qc.invalidateQueries({ queryKey: ["org", org] }),
   });
 }

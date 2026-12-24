@@ -14,6 +14,7 @@ import {
 } from "@/components/findings-table";
 import { AttackGraphView } from "@/components/attack-graph";
 import { CodeSection, SbomSection, SecretsSection } from "@/components/scanner-results";
+import { ComparisonSection, LicenceSection } from "@/components/sbom-insights";
 import { RiskPanel } from "@/components/risk";
 import { SeverityBadge, SeverityCounts, coverageText } from "@/components/severity";
 import { Input } from "@/components/ui/input";
@@ -154,7 +155,13 @@ export function ScanView({ scanId }: { scanId: string }) {
       {finished(data.status) ? <Analysis scan={data} /> : null}
       {finished(data.status) && data.summary.secrets ? <SecretsSection scan={data} /> : null}
       {finished(data.status) && data.summary.code ? <CodeSection scan={data} /> : null}
-      {finished(data.status) && data.summary.sbom ? <SbomSection scan={data} /> : null}
+      {finished(data.status) && data.summary.sbom ? (
+        <>
+          <SbomSection scan={data} />
+          <LicenceSection scan={data} />
+          <ComparisonSection scan={data} />
+        </>
+      ) : null}
 
       {finished(data.status) ? (
         <>

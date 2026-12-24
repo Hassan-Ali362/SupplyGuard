@@ -55,7 +55,9 @@ instead, strips hop-by-hop headers, and reads the API address at runtime.
    A scan whose analysis could not fully run (advisory source unreachable, a supported
    lockfile unparseable, the scanner down or a tool failing) ends as `partial`, so missing findings are never read as clean.
 5. **Recovery.** On worker start, queued scans are re-enqueued (messages may have been
-   lost) and scans running longer than the hard time limit are marked `worker_lost`.
+   lost) and scans running longer than the hard time limit are marked `worker_lost`. A running
+   scan also refreshes a key in Redis that expires after a minute. The worker checks these
+   every 30 seconds and fails a scan whose key is missing twice in a row.
 
 The UI polls a scan only while it is `queued` or `running`; all progress shown comes from
 recorded events.
