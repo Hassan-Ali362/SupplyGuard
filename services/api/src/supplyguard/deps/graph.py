@@ -7,13 +7,15 @@ from urllib.parse import quote
 
 from supplyguard.deps.model import LockGraph
 
-# Identity of a node within a scan: (name, version, is_root, is_local). Roots use the
+# Identity of a node within a scan: (name, version, is_root, is_local, ecosystem). Roots use the
 # lockfile path as their version so each lockfile keeps its own root.
-Ident = tuple[str, str, bool, bool]
+Ident = tuple[str, str, bool, bool, str]
 
 # When one parent→child pair appears with several kinds (in different lockfiles), keep
 # the one that says the most about production exposure.
-_KIND_RANK = {"prod": 0, "peer": 1, "optional": 2, "dev": 3}
+_KIND_RANK = {"prod": 0, "peer": 1, "optional": 2, "indirect": 3, "dev": 4, "indirect-dev": 5}
+DEV_KINDS = {"dev", "indirect-dev"}
+INDIRECT_KINDS = {"indirect", "indirect-dev"}
 
 MAX_PATHS_LISTED = 50
 MAX_PATHS_COUNTED = 1000
@@ -40,10 +42,15 @@ class Node:
     def label(self) -> str:
         return self.name if self.is_root else f"{self.name}@{self.version}"
 
-    def purl(self, ecosystem: str) -> str | None:
-        if self.is_local or ecosystem != "npm":
+    @property
+    def ecosystem(self) -> str:
+        return self.ident[4]
+
+    @property
+    def purl(self) -> str | None:
+        if self.is_local:
             return None
-        return f"pkg:npm/{quote(self.name, safe='/')}@{quote(self.version, safe='')}"
+        return f"pkg:{self.ecosystem}/{quote(self.name, safe='/')}@{quote(self.version, safe='')}"
 
 
 @dataclass
@@ -124,8 +131,8 @@ class ScanGraph:
 def _ident(graph: LockGraph, key: str) -> Ident:
     pkg = graph.packages[key]
     if pkg.root:
-        return (pkg.name, graph.lockfile, True, True)
-    return (pkg.name, pkg.version, False, pkg.local)
+        return (pkg.name, graph.lockfile, True, True, graph.ecosystem)
+    return (pkg.name, pkg.version, False, pkg.local, graph.ecosystem)
 
 
 def _root_name(graph: LockGraph, name: str) -> str:
@@ -199,13 +206,16 @@ def merge(graphs: list[LockGraph]) -> ScanGraph:
     while queue:
         current = queue.popleft()
         for child in children.get(current, ()):
-            if child not in prod_reachable and sg.edges[(current, child)][0] != "dev":
+            if child not in prod_reachable and sg.edges[(current, child)][0] not in DEV_KINDS:
                 prod_reachable.add(child)
                 queue.append(child)
 
     for node in sg.nodes.values():
         if node.is_root or node.first_party:
             continue
-        node.is_direct = any(sg.nodes[p].first_party for p in sg.parents.get(node.ident, ()))
+        node.is_direct = any(
+            sg.nodes[p].first_party and sg.edges[(p, node.ident)][0] not in INDIRECT_KINDS
+            for p in sg.parents.get(node.ident, ())
+        )
         node.dev_only = node.depth is not None and node.ident not in prod_reachable
     return sg

@@ -87,7 +87,7 @@ def test_npm_v3_resolution_and_classification() -> None:
     express = _node(sg, "express", "4.17.1")
     assert express.is_direct and not express.dev_only and express.depth == 1
     assert express.license == "MIT" and express.integrity == "sha512-express"
-    assert express.purl("npm") == "pkg:npm/express@4.17.1"
+    assert express.purl == "pkg:npm/express@4.17.1"
 
     assert _node(sg, "jest", "29.0.0").dev_only
     debug = _node(sg, "debug", "2.6.9")
@@ -100,7 +100,7 @@ def test_npm_v3_resolution_and_classification() -> None:
 
     assert _node(sg, "string-width", "4.2.3").is_direct  # alias resolved to real name
     gitdep = _node(sg, "gitdep", "1.0.0")
-    assert gitdep.is_local and gitdep.purl("npm") is None  # never looked up in OSV
+    assert gitdep.is_local and gitdep.purl is None  # never looked up in OSV
 
     # A missing required dependency is reported; missing optional/peer ones are not.
     assert graph.unresolved == ["packages/lib -> missing-dep@^1.0.0"]
@@ -388,7 +388,7 @@ def test_yarn_v1_workspaces_and_descriptors() -> None:
     sg = merge([graph])
     frame = _node(sg, "@babel/code-frame", "7.12.13")  # two descriptors, one node
     assert frame.is_direct and frame.integrity == "sha512-codeframe"
-    assert frame.purl("npm") == "pkg:npm/%40babel/code-frame@7.12.13"
+    assert frame.purl == "pkg:npm/%40babel/code-frame@7.12.13"
     assert _children(sg, "@babel/code-frame", "7.12.13") == {"@babel/highlight@7.13.10"}
     assert _children(sg, "@babel/highlight", "7.13.10") == {"@babel/code-frame@7.12.13"}  # cycle
 

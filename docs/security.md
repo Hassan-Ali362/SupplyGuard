@@ -67,6 +67,12 @@ Lockfiles are parsed as data (JSON, `yaml` safe loader, a hand-written Yarn v1 r
 with size caps. Packages resolved from git, tarball URLs or local paths are kept in the
 graph but never looked up, since a registry advisory says nothing about them.
 
+Python lockfiles are parsed the same way (TOML, JSON, a hand-written requirements reader).
+`-r`/`-c` includes are followed only inside the extracted source tree, URLs in requirements
+files are never fetched, and credentials in them are stripped before anything is stored.
+Registry package names and versions are sent to OSV.dev; that includes the names of
+packages that come from a private index.
+
 ## Authentication and tenancy
 
 * argon2id password hashing; timing-equalised verification for unknown accounts.

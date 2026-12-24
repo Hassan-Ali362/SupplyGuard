@@ -92,7 +92,7 @@ function layout(graph: Graph, selectedId: string | null) {
     target: e.target,
     style: {
       stroke: vulnerable.has(e.target) ? "var(--muted-foreground)" : "var(--border)",
-      strokeDasharray: e.kind === "dev" ? "4 3" : undefined,
+      strokeDasharray: e.kind === "dev" || e.kind === "indirect-dev" ? "4 3" : undefined,
       strokeWidth: 1.2,
     },
   }));

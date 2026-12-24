@@ -34,7 +34,7 @@ def test_zip_upload_runs_full_pipeline(client: TestClient, inline_scans: list) -
         "api/requirements.txt",
         "Dockerfile",
     }  # root folder stripped; node_modules skipped
-    assert scan["summary"]["manifests_without_lockfile"] == ["api/requirements.txt"]
+    assert scan["summary"]["manifests_without_lockfile"] == []  # pinned, so analysed
     assert scan["file_count"] == 7
 
     overview = client.get(f"/api/v1/orgs/{org}/overview").json()

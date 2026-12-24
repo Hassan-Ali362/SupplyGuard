@@ -33,8 +33,16 @@ ECOSYSTEMS: dict[str, Ecosystem] = {
         ),
         Ecosystem(
             "pypi",
-            "Python (pip, Poetry, uv, Pipenv)",
+            "Python (pip, Poetry, uv, PDM, Pipenv)",
             ("pip", "poetry", "uv", "pipenv", "pdm", "pyproject", "setuptools"),
+            analysis_supported=True,
+            analysed_formats=(
+                "poetry.lock",
+                "uv.lock (version 1)",
+                "pdm.lock",
+                "Pipfile.lock",
+                "requirements files (packages with an exact version)",
+            ),
         ),
         Ecosystem("maven", "Java (Maven, Gradle)", ("maven", "gradle")),
         Ecosystem("nuget", ".NET (NuGet)", ("nuget",)),

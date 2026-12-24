@@ -133,7 +133,11 @@ export function FindingsTable({
               </p>
               <p className="truncate text-xs text-muted-foreground">
                 {showRepository && f.repository ? `${f.repository.name} · ` : ""}
-                {f.package.is_direct ? "Direct" : `Transitive via ${f.example_path.at(-2) ?? "?"}`}
+                {f.package.is_direct
+                  ? "Direct"
+                  : f.example_path.length > 2
+                    ? `Transitive via ${f.example_path.at(-2)}`
+                    : "Not a direct dependency; the lockfile doesn’t say what needs it"}
                 {f.package.dev_only ? " · dev only" : ""}
                 {f.path_count > 1 ? ` · ${f.path_count.toLocaleString()} paths` : ""}
               </p>

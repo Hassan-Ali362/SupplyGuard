@@ -21,7 +21,7 @@ class Package:
     name: str
     version: str
     # True for first-party code (project roots, workspace members, link:/file: targets)
-    # and for packages not resolved from the npm registry (git, tarball URLs). These are
+    # and for packages not resolved from the public registry (git, tarball URLs). These are
     # part of the graph but are never looked up in advisory databases.
     local: bool = False
     root: bool = False
@@ -37,18 +37,22 @@ class Package:
 class Edge:
     parent: str
     child: str
-    kind: str  # prod | dev | optional | peer
+    # prod | dev | optional | peer, or indirect | indirect-dev when the lockfile lists the
+    # package without saying what brings it in.
+    kind: str
     spec: str | None = None
 
 
 @dataclass
 class LockGraph:
     lockfile: str  # path relative to the source root
-    tool: str  # npm | pnpm | yarn
+    tool: str  # npm | pnpm | yarn | poetry | uv | pdm | pipenv | pip
+    ecosystem: str = "npm"
     packages: dict[str, Package] = field(default_factory=dict)
     edges: list[Edge] = field(default_factory=list)
     unresolved: list[str] = field(default_factory=list)  # "parent -> name@spec"
     notes: list[str] = field(default_factory=list)
+    unpinned: list[str] = field(default_factory=list)  # requirements without a version
 
     def add(self, pkg: Package) -> Package:
         return self.packages.setdefault(pkg.key, pkg)

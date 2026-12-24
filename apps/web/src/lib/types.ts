@@ -114,6 +114,7 @@ export interface LockfileReport {
   message?: string;
   packages?: number;
   unresolved?: number;
+  unpinned?: number;
 }
 
 export interface DependencySummary {
@@ -357,6 +358,7 @@ export interface FindingDetail extends Finding {
     depth: number | null;
     lockfiles: string[];
     osv_modified?: string;
+    also_reported_as?: string[];
   };
   dependency_id: string;
   created_at: string;

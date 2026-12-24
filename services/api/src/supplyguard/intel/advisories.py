@@ -9,6 +9,8 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
+from packaging.utils import canonicalize_name
+
 from supplyguard.intel import cvss, semver
 
 SEVERITIES = ("critical", "high", "medium", "low", "unknown")
@@ -113,28 +115,74 @@ class PackageMatch:
     ranges: list[str]
 
 
+def merge_duplicates(records: dict[str, list[str]]) -> dict[str, list[str]]:
+    """Given {advisory id: aliases} for one package, return {id to report: merged ids}.
+
+    OSV.dev publishes most Python advisories twice: as a GHSA record and as a PYSEC copy
+    that usually has no severity. The copy is folded into the record it is an alias of."""
+    kept = {i: [] for i in records if not i.startswith("PYSEC-")}
+    for vuln_id, aliases in records.items():
+        if vuln_id in kept:
+            continue
+        ids = {vuln_id, *aliases}
+        twin = next((k for k in sorted(kept) if ids & {k, *records[k]}), None)
+        if twin is None or twin.startswith("PYSEC-"):
+            kept[vuln_id] = []
+        else:
+            kept[twin].append(vuln_id)
+    return kept
+
+
 def match(record: dict[str, Any], ecosystem: str, name: str, version: str) -> PackageMatch:
     """Re-check the advisory's affected ranges for this exact package locally.
 
     OSV.dev already matched the version; this recovers the fixed versions from the
     affected entry for this package only (advisories often cover several packages).
     """
+    scheme = semver.SCHEMES[ecosystem]
     confirmed: bool | None = False
     fixed: set[str] = set()
     ranges: list[str] = []
     for entry in record.get("affected") or []:
         pkg = (entry or {}).get("package") or {}
-        if pkg.get("ecosystem") != ecosystem or pkg.get("name") != name:
+        listed = str(pkg.get("name"))
+        if ecosystem == "PyPI":
+            listed = canonicalize_name(listed)
+        if pkg.get("ecosystem") != ecosystem or listed != name:
             continue
-        result = semver.evaluate(entry, version)
+        result = semver.evaluate(entry, version, scheme)
         if result.affected:
             confirmed = True
             fixed.update(result.fixed)
             ranges.extend(result.ranges)
         elif result.affected is None and confirmed is False:
             confirmed = None
-    ordered = sorted(fixed, key=lambda v: semver.parse(v) or semver.parse("0.0.0"))
+    ordered = sorted(fixed, key=lambda v: scheme.parse(v) or scheme.zero)
     return PackageMatch(confirmed, ordered, ranges)
+
+
+# Where each tool declares dependencies, and how it is told to update its lockfile.
+_FILES = {
+    "poetry": ("pyproject.toml", "run `poetry lock`"),
+    "uv": ("pyproject.toml", "run `uv lock`"),
+    "pdm": ("pyproject.toml", "run `pdm lock`"),
+    "pipenv": ("the Pipfile", "run `pipenv lock`"),
+    "pip": ("the requirements file", "reinstall"),
+}
+
+
+def _override(tool: str, name: str, fixed: str) -> str | None:
+    """How to force a transitive package to a fixed version."""
+    return {
+        "npm": f'pin it with "overrides": {{ "{name}": "{fixed}" }} in package.json',
+        "pnpm": f'pin it with "pnpm": {{ "overrides": {{ "{name}": "{fixed}" }} }} in package.json',
+        "yarn": f'pin it with "resolutions": {{ "{name}": "{fixed}" }} in package.json',
+        "poetry": f'add {name} = ">={fixed}" to [tool.poetry.dependencies]',
+        "uv": f'add "{name}>={fixed}" to constraint-dependencies in [tool.uv]',
+        "pdm": f'set {name} = ">={fixed}" in [tool.pdm.resolution.overrides]',
+        "pipenv": f'add {name} = ">={fixed}" to the Pipfile',
+        "pip": f"pin {name}=={fixed} in the requirements file",
+    }.get(tool)
 
 
 def remediation(
@@ -174,11 +222,6 @@ def remediation(
             "notes": notes,
         }
 
-    override = {
-        "npm": f'"overrides": {{ "{name}": "{fixed[0] if fixed else "<fixed version>"}" }}',
-        "pnpm": f'"pnpm": {{ "overrides": {{ "{name}": "{fixed[0] if fixed else "<fixed>"}" }} }}',
-        "yarn": f'"resolutions": {{ "{name}": "{fixed[0] if fixed else "<fixed version>"}" }}',
-    }.get(tool)
     if not fixed:
         return {
             "action": "no_fix",
@@ -195,15 +238,19 @@ def remediation(
             "action": "upgrade",
             "target_version": target,
             "summary": f"Upgrade {name} from {version} to {target} or later.",
-            "steps": [f"Update {name} to {target} or later in package.json and the lockfile."],
+            "steps": [
+                f"Update {name} to {target} or later in {_FILES[tool][0]}, then {_FILES[tool][1]}."
+                if tool in _FILES
+                else f"Update {name} to {target} or later in package.json and the lockfile."
+            ],
             "notes": notes,
         }
     steps = [
         f"Update the dependency that brings in {name} to a release that allows {target}, "
         "then refresh the lockfile.",
     ]
-    if override:
-        steps.append(f"Or pin it with {override} in package.json, then test the project.")
+    if override := _override(tool, name, target):
+        steps.append(f"Or {override}, then test the project.")
     return {
         "action": "upgrade_transitive",
         "target_version": target,

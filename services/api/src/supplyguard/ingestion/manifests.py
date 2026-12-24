@@ -178,7 +178,10 @@ def detect(root: Path) -> DetectionResult:
             if (lang := LANGUAGES.get(full.suffix.lower())) is not None:
                 lang_bytes[lang] += size
                 lang_files[lang] += 1
-            if (hit := classify(name)) is None:
+            hit = classify(name)
+            if hit is None and rel_dir.name == "requirements" and name.endswith(".txt"):
+                hit = ("pypi", "manifest", "pip")  # requirements/base.txt and similar
+            if hit is None:
                 continue
             if len(manifests) >= MAX_MANIFESTS:
                 truncated = True

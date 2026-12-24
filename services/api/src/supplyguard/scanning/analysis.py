@@ -7,6 +7,7 @@ ranges would produce findings for versions that may not be installed.
 
 import json
 import posixpath
+import tomllib
 import uuid
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -22,10 +23,18 @@ from supplyguard.deps.graph import Ident, ScanGraph, merge
 from supplyguard.deps.model import LockfileError, LockGraph
 from supplyguard.deps.npm import parse_package_lock
 from supplyguard.deps.pnpm import parse_pnpm_lock
+from supplyguard.deps.python import (
+    declared_dependencies,
+    parse_pdm_lock,
+    parse_pipfile_lock,
+    parse_poetry_lock,
+    parse_requirements,
+    parse_uv_lock,
+)
 from supplyguard.deps.yarn import parse_yarn_lock
 from supplyguard.ingestion.manifests import DetectedManifest
 from supplyguard.intel import advisories
-from supplyguard.intel.osv import OsvClient, OsvUnavailable
+from supplyguard.intel.osv import OSV_ECOSYSTEMS, OsvClient, OsvUnavailable
 from supplyguard.logging import log
 from supplyguard.models import Advisory, Dependency, DependencyEdge, Finding, Scan, ScanEvent
 from supplyguard.scoring import risk
@@ -43,6 +52,9 @@ class DependencyResult:
     ids: dict[Ident, uuid.UUID]
     tools: dict[str, str]  # lockfile path -> tool
     complete: bool  # every supported lockfile parsed
+    # Files or entries that exist but could not be checked (unsupported format, no exact
+    # versions). The scan still did all it can, but its score is only a lower bound.
+    has_unchecked: bool
     lockfiles: list[dict[str, Any]] = field(default_factory=list)
 
 
@@ -60,6 +72,28 @@ def _read_json(path: Path) -> dict[str, Any] | None:
     return data if isinstance(data, dict) else None
 
 
+def _read_toml(path: Path) -> dict[str, Any] | None:
+    try:
+        if path.stat().st_size > _MAX_PACKAGE_JSON_BYTES:
+            return None
+        return tomllib.loads(path.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError, RecursionError):
+        return None
+
+
+def _read_text(source_root: Path, relative: str) -> str | None:
+    """Another file of the snapshot, for requirements files that include one."""
+    path = (source_root / relative).resolve()
+    try:
+        if not path.is_relative_to(source_root.resolve()) or not path.is_file():
+            return None
+        if path.stat().st_size > _MAX_PACKAGE_JSON_BYTES:
+            return None
+        return path.read_text(encoding="utf-8-sig")
+    except (OSError, ValueError):
+        return None
+
+
 def _parse_one(
     source_root: Path, lockfile: DetectedManifest, package_jsons: list[str]
 ) -> LockGraph:
@@ -73,6 +107,16 @@ def _parse_one(
     directory = posixpath.dirname(lockfile.path)
     package_json = _read_json(full.parent / "package.json")
 
+    if lockfile.ecosystem == "pypi":
+        if lockfile.tool == "pip":
+            return parse_requirements(
+                text, lockfile.path, lambda other: _read_text(source_root, other)
+            )
+        if lockfile.tool == "pipenv":
+            return parse_pipfile_lock(text, lockfile.path, _read_toml(full.parent / "Pipfile"))
+        parse = {"poetry": parse_poetry_lock, "uv": parse_uv_lock, "pdm": parse_pdm_lock}
+        pyproject = _read_toml(full.parent / "pyproject.toml")
+        return parse[lockfile.tool](text, lockfile.path, pyproject)
     if lockfile.tool == "npm":
         return parse_package_lock(text, lockfile.path, package_json)
     if lockfile.tool == "pnpm":
@@ -91,11 +135,51 @@ def _parse_one(
     )
 
 
+def _covered_by_lock(graph: LockGraph, graphs: list[LockGraph]) -> str | None:
+    """A requirements file exported from a lockfile beside it repeats the same packages as
+    a flat list, which would make every one of them look like a direct dependency."""
+    if graph.tool != "pip" or graph.unpinned:
+        return None
+    directory = posixpath.dirname(graph.lockfile)
+    packages = {(p.name, p.version) for p in graph.packages.values() if not p.root}
+    for other in graphs:
+        if other.ecosystem == "pypi" and other.tool != "pip":
+            locked = {(p.name, p.version) for p in other.packages.values()}
+            if posixpath.dirname(other.lockfile) == directory and packages <= locked:
+                return other.lockfile
+    return None
+
+
+def _not_analysed(source_root: Path, paths: list[str], analysed: list[str]) -> list[str]:
+    """Manifests whose dependencies were not checked because no exact versions are known."""
+    out = []
+    pip_dirs = {posixpath.dirname(p) for p in analysed}
+    for path in paths:
+        name = posixpath.basename(path)
+        if path in analysed:
+            continue
+        if name == "pyproject.toml":
+            data = _read_toml(source_root / path)  # often only holds tool settings
+            if data is not None and not declared_dependencies(data):
+                continue
+        if name in ("pyproject.toml", "Pipfile", "setup.py", "setup.cfg"):
+            if posixpath.dirname(path) in pip_dirs:
+                continue
+        elif name != "package.json" and not name.endswith(".txt"):
+            continue
+        out.append(path)
+    return out
+
+
 def analyse_dependencies(
     db: Session, scan: Scan, source_root: Path, manifests: list[DetectedManifest]
 ) -> DependencyResult:
     npm_files = [m for m in manifests if m.ecosystem == "npm"]
     lockfiles = [m for m in npm_files if m.kind == "lockfile"]
+    python_files = [m for m in manifests if m.ecosystem == "pypi"]
+    # Real lockfiles first: a requirements file may only repeat one.
+    lockfiles += [m for m in python_files if m.kind == "lockfile"]
+    lockfiles += [m for m in python_files if m.tool == "pip"]
     package_jsons = [m.path for m in npm_files if m.kind == "manifest"]
     # npm prefers npm-shrinkwrap.json over package-lock.json in the same directory.
     shrinkwrap_dirs = {
@@ -146,6 +230,16 @@ def analyse_dependencies(
             )
             _event(db, scan, "dependencies", message, level="warn", lockfile=lockfile.path)
             continue
+        if (lock := _covered_by_lock(graph, graphs)) is not None:
+            report.append(
+                {
+                    "path": lockfile.path,
+                    "tool": lockfile.tool,
+                    "status": "ignored",
+                    "message": f"Repeats packages already in {posixpath.basename(lock)}",
+                }
+            )
+            continue
         graphs.append(graph)
         packages = sum(1 for p in graph.packages.values() if not p.local)
         report.append(
@@ -155,10 +249,22 @@ def analyse_dependencies(
                 "status": "parsed",
                 "packages": packages,
                 "unresolved": len(graph.unresolved),
+                "unpinned": len(graph.unpinned),
             }
         )
         for note in graph.notes[:_MAX_NOTES]:
             _event(db, scan, "dependencies", note, level="warn", lockfile=lockfile.path)
+        if graph.unpinned:
+            _event(
+                db,
+                scan,
+                "dependencies",
+                f"{lockfile.path}: {len(graph.unpinned)} entries have no exact version and were "
+                "not checked",
+                level="warn",
+                lockfile=lockfile.path,
+                examples=graph.unpinned[:20],
+            )
         if graph.unresolved:
             _event(
                 db,
@@ -192,10 +298,10 @@ def analyse_dependencies(
         {
             "id": ids[n.ident],
             "scan_id": scan.id,
-            "ecosystem": "npm",
+            "ecosystem": n.ecosystem,
             "name": n.name,
             "version": n.version,
-            "purl": n.purl("npm"),
+            "purl": n.purl,
             "is_root": n.is_root,
             "is_local": n.is_local,
             "is_direct": n.is_direct,
@@ -225,13 +331,17 @@ def analyse_dependencies(
         db.execute(insert(DependencyEdge), edge_rows[start : start + 5000])
 
     registry = [n for n in sg.nodes.values() if not n.is_local]
-    without_lock = [
-        m
-        for m in (scan.summary or {}).get("manifests_without_lockfile", [])
-        if m.endswith("package.json")
-    ]
+    analysed = [r["path"] for r in report if r["status"] in ("parsed", "ignored")]
+    unlocked = (scan.summary or {}).get("manifests_without_lockfile", [])
+    without_lock = _not_analysed(source_root, unlocked, analysed)
+    python_manifests = {m.path for m in python_files}
+    unpinned = sum(len(g.unpinned) for g in graphs)
     scan.summary = {
         **(scan.summary or {}),
+        # Pinned requirements files turned out to be analysable without a lockfile.
+        "manifests_without_lockfile": [
+            m for m in unlocked if m in without_lock or m not in python_manifests
+        ],
         "dependencies": {
             "total": len(registry),
             "direct": sum(1 for n in registry if n.is_direct),
@@ -241,6 +351,7 @@ def analyse_dependencies(
             "projects": len(sg.roots),
             "lockfiles": report,
             "manifests_not_analysed": without_lock[:200],
+            "unpinned": unpinned,
             "complete": complete,
         },
     }
@@ -248,7 +359,7 @@ def analyse_dependencies(
         db,
         scan,
         "dependencies",
-        f"Resolved {len(registry)} npm packages from {len(graphs)} lockfile(s)",
+        f"Resolved {len(registry)} packages from {len(graphs)} lockfile(s)",
         packages=len(registry),
         lockfiles=len(graphs),
     )
@@ -257,8 +368,8 @@ def analyse_dependencies(
             db,
             scan,
             "dependencies",
-            f"{len(without_lock)} package.json file(s) have no lockfile; their dependencies "
-            "were not analysed because the installed versions are unknown",
+            f"{len(without_lock)} manifest file(s) have no lockfile or exact versions; their "
+            "dependencies were not analysed because the installed versions are unknown",
             level="warn",
             paths=without_lock[:20],
         )
@@ -267,6 +378,7 @@ def analyse_dependencies(
         ids=ids,
         tools={g.lockfile: g.tool for g in graphs},
         complete=complete,
+        has_unchecked=bool(unpinned) or any(r["status"] == "unsupported" for r in report),
         lockfiles=report,
     )
 
@@ -303,7 +415,7 @@ def score_scan(db: Session, scan: Scan, deps: DependencyResult) -> None:
     result = risk.compute(
         facts,
         analysed_packages=sum(1 for n in deps.graph.nodes.values() if not n.is_local),
-        dependencies_complete=deps.complete,
+        dependencies_complete=deps.complete and not deps.has_unchecked,
         vulnerabilities_status=(summary.get("vulnerabilities") or {}).get("status"),
     )
     scan.risk_score = result["score"]
@@ -359,7 +471,7 @@ def _load_advisories(db: Session, client: OsvClient, wanted: dict[str, str]) -> 
 def analyse_vulnerabilities(db: Session, scan: Scan, deps: DependencyResult) -> bool:
     """Returns False if the advisory source could not be fully consulted."""
     sg = deps.graph
-    packages = {("npm", n.name, n.version): n for n in sg.nodes.values() if not n.is_local}
+    packages = {(n.ecosystem, n.name, n.version): n for n in sg.nodes.values() if not n.is_local}
     started = datetime.now(UTC)
     try:
         with OsvClient(cache=get_redis()) as client:
@@ -399,7 +511,17 @@ def analyse_vulnerabilities(db: Session, scan: Scan, deps: DependencyResult) -> 
         if dep_id is None:
             continue
         paths = None
+        merged = advisories.merge_duplicates(
+            {
+                v["id"]: records[v["id"]].aliases
+                for v in vulns
+                if v["id"] in records and records[v["id"]].withdrawn is None
+            }
+        )
+        duplicates = {d for twins in merged.values() for d in twins}
         for vuln in vulns:
+            if vuln["id"] in duplicates:
+                continue
             advisory = records.get(vuln["id"])
             if advisory is None:
                 missing.add(vuln["id"])
@@ -409,7 +531,9 @@ def analyse_vulnerabilities(db: Session, scan: Scan, deps: DependencyResult) -> 
                 continue
             if paths is None:
                 paths = sg.path_info(node.ident)
-            check = advisories.match(advisory.raw, "npm", node.name, node.version)
+            check = advisories.match(
+                advisory.raw, OSV_ECOSYSTEMS[node.ecosystem], node.name, node.version
+            )
             tool = deps.tools.get(min(node.sources), "npm") if node.sources else "npm"
             label = {i: sg.nodes[i].label for p in paths.paths for i in p}
             db.add(
@@ -427,6 +551,7 @@ def analyse_vulnerabilities(db: Session, scan: Scan, deps: DependencyResult) -> 
                     evidence={
                         "source": "osv.dev",
                         "osv_modified": vuln.get("modified"),
+                        "also_reported_as": merged.get(advisory.id, []),
                         "range_check": {
                             True: "confirmed",
                             False: "not_confirmed",

@@ -320,7 +320,7 @@ function Ecosystems({ scan }: { scan: ScanDetail }) {
   return (
     <Section
       title="Ecosystems"
-      description="Ecosystems marked “Analysed” have their lockfiles checked for known advisories; the rest are detected only."
+      description="Ecosystems marked “Analysed” have their lockfiles (and, for Python, pinned requirements files) checked for known advisories; the rest are detected only."
     >
       <Panel>
         {ecosystems.length === 0 ? (
@@ -379,10 +379,10 @@ function Warnings({ scan }: { scan: ScanDetail }) {
   const items: { title: string; body: React.ReactNode }[] = [];
   if (unlocked.length) {
     items.push({
-      title: `${unlocked.length} manifest${unlocked.length === 1 ? "" : "s"} without a lockfile`,
+      title: `${unlocked.length} manifest${unlocked.length === 1 ? "" : "s"} without a lockfile or exact versions`,
       body: (
         <>
-          Without a lockfile the installed versions can’t be determined, so these were not checked
+          Without these the installed versions can’t be determined, so these were not checked
           for vulnerabilities (SupplyGuard does not guess versions from ranges):{" "}
           <span className="font-mono text-xs">{unlocked.slice(0, 6).join(", ")}</span>
           {unlocked.length > 6 ? ` and ${unlocked.length - 6} more` : ""}.
@@ -626,7 +626,7 @@ function Lockfiles({ scan }: { scan: ScanDetail }) {
   if (!lockfiles.length) {
     return (
       <Panel className="px-4 py-3 text-sm text-muted-foreground">
-        No npm, pnpm or Yarn lockfile found, so no dependencies were analysed.
+        No supported lockfile or pinned requirements file found, so no dependencies were analysed.
       </Panel>
     );
   }
@@ -642,6 +642,7 @@ function Lockfiles({ scan }: { scan: ScanDetail }) {
               <span className="tnum text-muted-foreground">
                 {l.packages?.toLocaleString()} packages
                 {l.unresolved ? ` · ${l.unresolved} missing from lockfile` : ""}
+                {l.unpinned ? ` · ${l.unpinned} without an exact version, not checked` : ""}
               </span>
             ) : (
               <span className="text-muted-foreground">{l.message}</span>

@@ -213,11 +213,14 @@ function Facts({ f }: { f: FindingDetail }) {
         "No fix published"
       ),
     ],
-    ["Relation", f.package.is_direct ? "Direct dependency" : `Transitive (depth ${f.evidence.depth ?? "?"})`],
+    ["Relation", f.package.is_direct ? "Direct dependency" : f.example_path.length > 2 ? `Transitive (depth ${f.evidence.depth ?? "?"})` : "Not direct; parent not recorded in the lockfile"],
     ["Scope", f.package.dev_only ? "Development only" : "Production"],
     ["Severity basis", a.severity_source ? SEVERITY_SOURCE[a.severity_source] ?? a.severity_source : "Not rated"],
     ["CVSS score", a.cvss_score != null ? a.cvss_score.toFixed(1) : "—"],
     ["CWE", a.cwe_ids.length ? a.cwe_ids.join(", ") : "—"],
+    ...(f.evidence.also_reported_as?.length
+      ? ([["Also published as", f.evidence.also_reported_as.join(", ")]] as [string, React.ReactNode][])
+      : []),
     ["Published", dateTime(a.published)],
     ["Modified", dateTime(a.modified)],
     ["Lockfiles", <span key="l" className="font-mono text-xs">{f.evidence.lockfiles.join(", ")}</span>],

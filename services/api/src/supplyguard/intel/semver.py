@@ -5,9 +5,12 @@ Unparseable versions return None rather than guessing: callers must treat that a
 """
 
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
 from functools import total_ordering
 from typing import Any
+
+from supplyguard.intel import pep440
 
 _SEMVER = re.compile(
     r"^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)"
@@ -45,18 +48,26 @@ def parse(text: str) -> Version | None:
 _ZERO = Version(0, 0, 0, (0,))  # OSV "introduced: 0" — below every real version
 
 
-def _event_version(value: str) -> Version | None:
-    return _ZERO if value == "0" else parse(value)
+@dataclass(frozen=True)
+class Scheme:
+    """How one ecosystem orders versions."""
+
+    parse: Callable[[str], Any | None]
+    zero: Any
 
 
-def range_affects(events: list[dict[str, str]], version: Version) -> bool | None:
+NPM = Scheme(parse, _ZERO)
+SCHEMES = {"npm": NPM, "PyPI": Scheme(pep440.parse, pep440.ZERO)}
+
+
+def range_affects(events: list[dict[str, str]], version: Any, scheme: Scheme = NPM) -> bool | None:
     """Evaluate one OSV SEMVER/ECOSYSTEM range per the OSV schema's algorithm.
     Returns None if any event version cannot be parsed."""
-    parsed: list[tuple[Version, str]] = []
+    parsed: list[tuple[Any, str]] = []
     for event in events:
         for kind in ("introduced", "fixed", "last_affected"):
             if kind in event:
-                v = _event_version(event[kind])
+                v = scheme.zero if event[kind] == "0" else scheme.parse(event[kind])
                 if v is None:
                     return None
                 parsed.append((v, kind))
@@ -77,13 +88,15 @@ class Match:
     ranges: list[str]  # human-readable ranges that contain the installed version
 
 
-def evaluate(affected_entry: dict[str, Any], installed: str) -> Match:
+def evaluate(affected_entry: dict[str, Any], installed: str, scheme: Scheme = NPM) -> Match:
     """Evaluate an OSV `affected[]` entry against an installed version."""
-    version = parse(installed)
+    version = scheme.parse(installed)
     if version is None:
         return Match(None, [], [])
 
-    hit = installed in (affected_entry.get("versions") or [])  # explicit version list
+    # Explicit version list; compared as versions, since 1.0 and 1.0.0 are equal in Python.
+    listed = affected_entry.get("versions") or []
+    hit = installed in listed or any(scheme.parse(v) == version for v in listed)
     unknown = False
     fixed: set[str] = set()
     ranges: list[str] = []
@@ -91,7 +104,7 @@ def evaluate(affected_entry: dict[str, Any], installed: str) -> Match:
         if rng.get("type") not in ("SEMVER", "ECOSYSTEM"):
             continue
         events = rng.get("events") or []
-        result = range_affects(events, version)
+        result = range_affects(events, version, scheme)
         if result is None:
             unknown = True
             continue
@@ -100,10 +113,10 @@ def evaluate(affected_entry: dict[str, Any], installed: str) -> Match:
         hit = True
         ranges.append(_describe(events))
         for event in events:
-            if "fixed" in event and (fv := parse(event["fixed"])) and fv > version:
+            if "fixed" in event and (fv := scheme.parse(event["fixed"])) and fv > version:
                 fixed.add(event["fixed"])
 
-    ordered = sorted(fixed, key=lambda f: parse(f) or _ZERO)
+    ordered = sorted(fixed, key=lambda f: scheme.parse(f) or scheme.zero)
     if hit:
         return Match(True, ordered, ranges)
     return Match(None if unknown else False, [], [])

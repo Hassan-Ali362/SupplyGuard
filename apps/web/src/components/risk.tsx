@@ -17,11 +17,11 @@ const RATING: Record<RiskRating, { label: string; text: string; bar: string }> =
 };
 
 const COVERAGE: Record<string, string> = {
-  complete: "Every supported lockfile was analysed against a reachable advisory source.",
+  complete: "Every supported lockfile and requirements file was analysed against a reachable advisory source.",
   lower_bound:
-    "Analysis was incomplete, so the true score may be higher. Treat it as a minimum.",
+    "Some dependencies could not be checked, so the true score may be higher. Treat it as a minimum.",
   unavailable: "The advisory source was unreachable, so no score could be computed.",
-  not_enough_data: "No supported lockfile was analysed, so there is nothing to score yet.",
+  not_enough_data: "No supported lockfile or pinned requirements file was analysed, so there is nothing to score yet.",
   not_run: "This scan predates risk scoring.",
 };
 
