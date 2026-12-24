@@ -1,4 +1,4 @@
-"""Secret findings and the SBOM of a scan."""
+"""Secret findings, code findings and the SBOM of a scan."""
 
 import re
 import uuid
@@ -7,13 +7,13 @@ from typing import Any, Literal
 from fastapi import APIRouter, Query
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
-from sqlalchemy import func, select
+from sqlalchemy import case, func, select
 
 from supplyguard.api.deps import DB, Viewer
 from supplyguard.api.errors import not_found
 from supplyguard.api.routes.findings import _count, _like, _scan_or_404
 from supplyguard.api.schemas import ORM
-from supplyguard.models import SbomComponent, SecretFinding
+from supplyguard.models import CodeFinding, SbomComponent, SecretFinding
 from supplyguard.scanning.scanners import SBOM_FILES
 from supplyguard.storage import get_storage, sbom_key
 
@@ -39,6 +39,27 @@ class SecretPage(BaseModel):
     items: list[SecretOut]
     total: int
     status: str  # complete | incomplete | failed | unavailable | not_run
+
+
+class CodeFindingOut(ORM):
+    id: uuid.UUID
+    rule_id: str
+    title: str
+    message: str
+    remediation: str
+    severity: str
+    confidence: str
+    cwe: str | None
+    path: str
+    start_line: int
+    end_line: int
+    snippet: list[str] | None
+
+
+class CodeFindingPage(BaseModel):
+    items: list[CodeFindingOut]
+    total: int
+    status: str
 
 
 class ComponentOut(ORM):
@@ -84,6 +105,37 @@ def scan_secrets(
         items=[SecretOut.model_validate(r) for r in rows],
         total=_count(db, query),
         status=_status(scan.summary, "secrets"),
+    )
+
+
+_LEVEL_RANK = {"high": 0, "medium": 1, "low": 2}
+
+
+@router.get("/code", response_model=CodeFindingPage)
+def scan_code_findings(
+    scan_id: uuid.UUID,
+    membership: Viewer,
+    db: DB,
+    severity: Literal["high", "medium", "low"] | None = None,
+    limit: int = Query(100, ge=1, le=500),
+    offset: int = Query(0, ge=0),
+) -> CodeFindingPage:
+    scan = _scan_or_404(db, membership.organization_id, scan_id)
+    query = select(CodeFinding).where(CodeFinding.scan_id == scan.id)
+    if severity:
+        query = query.where(CodeFinding.severity == severity)
+    order = (
+        case(_LEVEL_RANK, value=CodeFinding.severity, else_=9),
+        case(_LEVEL_RANK, value=CodeFinding.confidence, else_=9),
+        CodeFinding.path,
+        CodeFinding.start_line,
+        CodeFinding.id,
+    )
+    rows = db.scalars(query.order_by(*order).limit(limit).offset(offset)).all()
+    return CodeFindingPage(
+        items=[CodeFindingOut.model_validate(r) for r in rows],
+        total=_count(db, query),
+        status=_status(scan.summary, "code"),
     )
 
 

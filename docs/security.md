@@ -31,7 +31,7 @@ responses are validated before being used in a URL, and response bodies are size
 
 ## Scanner tools (`services/scanner`)
 
-Gitleaks and Syft are third-party programs reading hostile input, so they run in their own
+Gitleaks, Syft and Semgrep are third-party programs reading hostile input, so they run in their own
 container: no network, no credentials, no database, read-only root and source tree, all
 capabilities dropped, with memory, CPU, PID, time and output-size limits. Images are pinned
 by digest. A job names a tool from a fixed list and a scan id, never a path or command.
@@ -40,8 +40,15 @@ Tool output is treated as untrusted when the worker reads it.
 * **Secret values never leave Gitleaks.** It runs with `--redact=100`, and only the rule,
   file, line and entropy are passed on, not the matched line.
 * **A repository cannot switch detection off.** Its `.gitleaks.toml`, `.gitleaksignore`,
-  `gitleaks:allow` comments and `.syft.yaml` have no effect.
-* `services/scanner/selftest.py` checks both with the real tools. Gitleaks' own default
+  `gitleaks:allow` comments, `.syft.yaml`, `.semgrepignore`, `.gitignore` and `nosemgrep`
+  comments have no effect.
+* **Code excerpts hide possible secrets.** Any line Gitleaks flagged is replaced before it
+  is stored. If the secret check did not finish, no excerpts are stored. A secret that
+  Gitleaks does not recognise can still appear in an excerpt.
+* **Semgrep runs only the bundled rules** (`services/scanner/rules`), with metrics and
+  version checks off.
+* `services/scanner/selftest.py` checks these with the real tools, and
+  every code rule against a vulnerable and a safe example. Gitleaks' own default
   allowlist (such as lockfiles and `node_modules`) still applies.
 * If the scanner is down or a tool fails, the scan is **partial**, never clean.
 

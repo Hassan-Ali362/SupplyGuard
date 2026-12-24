@@ -13,7 +13,7 @@ import {
   filterParams,
 } from "@/components/findings-table";
 import { AttackGraphView } from "@/components/attack-graph";
-import { SbomSection, SecretsSection } from "@/components/scanner-results";
+import { CodeSection, SbomSection, SecretsSection } from "@/components/scanner-results";
 import { RiskPanel } from "@/components/risk";
 import { SeverityBadge, SeverityCounts, coverageText } from "@/components/severity";
 import { Input } from "@/components/ui/input";
@@ -48,6 +48,7 @@ const STAGES = [
   { id: "extract", label: "Extract", detail: "Unpack defensively" },
   { id: "detect", label: "Detect", detail: "Find manifests and languages" },
   { id: "secrets", label: "Secrets", detail: "Search files with Gitleaks" },
+  { id: "code", label: "Code", detail: "Check source with Semgrep" },
   { id: "sbom", label: "SBOM", detail: "List components with Syft" },
   { id: "dependencies", label: "Dependencies", detail: "Parse lockfiles into a graph" },
   { id: "vulnerabilities", label: "Advisories", detail: "Match against OSV.dev" },
@@ -152,6 +153,7 @@ export function ScanView({ scanId }: { scanId: string }) {
 
       {finished(data.status) ? <Analysis scan={data} /> : null}
       {finished(data.status) && data.summary.secrets ? <SecretsSection scan={data} /> : null}
+      {finished(data.status) && data.summary.code ? <CodeSection scan={data} /> : null}
       {finished(data.status) && data.summary.sbom ? <SbomSection scan={data} /> : null}
 
       {finished(data.status) ? (
@@ -172,7 +174,7 @@ export function ScanView({ scanId }: { scanId: string }) {
 function StageTrack({ scan }: { scan: ScanDetail }) {
   const states = stageStates(scan);
   return (
-    <ol className="grid grid-cols-2 gap-px overflow-hidden rounded-lg border bg-border md:grid-cols-4">
+    <ol className="grid grid-cols-2 gap-px overflow-hidden rounded-lg border bg-border md:grid-cols-3">
       {STAGES.map(({ id, label, detail }, i) => {
         const { state, ms } = states[id];
         return (
@@ -517,6 +519,11 @@ function PartialNotice({ scan }: { scan: ScanDetail }) {
     reasons.push("The secret scanner did not produce results, so secrets were not checked.");
   if (secrets?.status === "incomplete")
     reasons.push("There were more possible secrets than the per-scan limit; only some are listed.");
+  const code = scan.summary.code;
+  if (code?.status === "failed" || code?.status === "unavailable")
+    reasons.push("The code scanner did not produce results, so source code was not checked.");
+  if (code?.status === "incomplete")
+    reasons.push("Some source files could not be analysed, or there were too many matches to list.");
   if (sbom?.status === "failed" || sbom?.status === "unavailable")
     reasons.push("The SBOM could not be generated.");
   if (sbom?.status === "incomplete")

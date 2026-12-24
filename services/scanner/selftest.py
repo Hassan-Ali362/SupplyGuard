@@ -2,13 +2,14 @@
 
     docker run --rm --network none --read-only --tmpfs /tmp \
       -v "$PWD/services/scanner:/opt/scanner:ro" supplyguard-scanner:dev \
-      python /opt/scanner/selftest.py
+      python3 /opt/scanner/selftest.py
 """
 
 import json
 import os
 import random
 import string
+import subprocess
 import tempfile
 import uuid
 from pathlib import Path
@@ -35,6 +36,15 @@ tokens = [
 # A scanned repository must not be able to switch detection off.
 (src / ".gitleaksignore").write_text("app/a.js:github-pat:2\nsrc/app/a.js:github-pat:2\n")
 (src / ".gitleaks.toml").write_text('title = "none"\n')
+(src / "app/b.js").write_text(
+    "function f(req, res) {\n  // nosemgrep\n  eval(req.query.x); // nosemgrep\n}\n"
+)
+(src / "app/tests").mkdir()  # skipped by Semgrep's default ignore list
+(src / "app/tests/c.py").write_text("import pickle\npickle.loads(x)\n")
+(src / "node_modules/x").mkdir(parents=True)
+(src / "node_modules/x/d.js").write_text("function f(req) { eval(req.query.x); }\n")
+(src / ".semgrepignore").write_text("*\n")
+(src / ".gitignore").write_text("*\n")
 (src / ".syft.yaml").write_text("exclude: ['**/*']\n")
 lock = {
     "name": "p",
@@ -77,7 +87,37 @@ assert {"lodash", "mocha", "requests"} <= set(found), sorted(found)
 assert found["lodash"]["licenses"] == [{"license": {"id": "MIT"}}], found["lodash"]
 assert json.loads(spdx_text)["spdxVersion"].startswith("SPDX-")
 
+result, out = run("semgrep")
+assert result["status"] == "ok", result
+found_code = {(f["rule_id"], f["path"], f["start_line"]) for f in result["findings"]}
+assert found_code == {
+    ("js-code-injection", "app/b.js", 3),
+    ("py-insecure-deserialization", "app/tests/c.py", 2),
+}, result
+assert result["findings"][0]["snippet"] == ["  eval(req.query.x); // nosemgrep"], result
+assert not result["files_not_analysed"], result
+
+# Every rule against its vulnerable and safe examples.
+tests = Path(__file__).parent / "rule_tests"
+rules = subprocess.run(
+    ["semgrep", "scan", "--test", f"--config={runner.HOME / 'rules'}", str(tests)],
+    env=runner._ENV,
+    cwd="/tmp",
+    capture_output=True,
+    text=True,
+)
+assert rules.returncode == 0, rules.stdout + rules.stderr
+defined = {
+    line.split("id:")[1].strip()
+    for file in (runner.HOME / "rules").glob("*.yml")
+    for line in file.read_text().splitlines()
+    if line.startswith("  - id:")
+}
+examples = "".join(file.read_text() for file in tests.iterdir())
+for rule in defined:
+    assert f"ruleid: {rule}\n" in examples and f"ok: {rule}\n" in examples, rule
+
 assert run("gitleaks", "../../etc")[0]["reason"] == "invalid_request"
 assert run("gitleaks", str(uuid.uuid4()))[0]["reason"] == "source_missing"
 assert run("sh")[0]["reason"] == "invalid_request"
-print("scanner self-test passed", versions)
+print("scanner self-test passed", versions, len(defined), "rules")

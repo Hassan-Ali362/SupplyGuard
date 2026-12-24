@@ -26,7 +26,9 @@ WORKSPACES = Path(os.environ.get("SCANNER_WORKSPACE_ROOT", "/data/workspaces"))
 HOME = Path("/opt/scanner")
 TIMEOUT = int(os.environ.get("SCANNER_TOOL_TIMEOUT_SECONDS", "240"))
 MAX_OUTPUT_BYTES = 200 * 1024 * 1024
-MAX_SECRETS = 5000
+MAX_FINDINGS = 5000
+MAX_SNIPPET_LINES = 6
+MAX_SNIPPET_LINE = 200
 STALE_SECONDS = 24 * 3600
 
 _UUID = re.compile(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}")
@@ -37,6 +39,8 @@ _ENV = {
     "SYFT_CHECK_FOR_APP_UPDATE": "false",
     # The lockfile analysis includes development packages; the SBOM must match it.
     "SYFT_JAVASCRIPT_INCLUDE_DEV_DEPENDENCIES": "true",
+    "SEMGREP_SEND_METRICS": "off",
+    "SEMGREP_ENABLE_VERSION_CHECK": "0",
 }
 
 
@@ -112,7 +116,7 @@ def run_gitleaks(source: Path, out: Path, _name: str) -> dict:
                 "entropy": item.get("Entropy"),
             }
         )
-    return {"findings": findings[:MAX_SECRETS], "total": len(findings)}
+    return {"findings": findings[:MAX_FINDINGS], "total": len(findings)}
 
 
 def run_syft(source: Path, out: Path, name: str) -> dict:
@@ -130,8 +134,104 @@ def run_syft(source: Path, out: Path, name: str) -> dict:
     return {"files": ["cyclonedx.json", "spdx.json"]}
 
 
-TOOLS = {"gitleaks": run_gitleaks, "syft": run_syft}
-VERSION_ARGS = {"gitleaks": ["gitleaks", "version"], "syft": ["syft", "version", "-o", "json"]}
+def _snippet(source: Path, path: str, start: int, end: int) -> list[str]:
+    """The matched lines, bounded. The worker hides any that hold a possible secret."""
+    file = source / path
+    if file.is_symlink() or not file.resolve().is_relative_to(source.resolve()):
+        return []
+    last = min(end, start + MAX_SNIPPET_LINES - 1)
+    lines = []
+    with file.open(encoding="utf-8", errors="replace") as handle:
+        for number, line in enumerate(handle, 1):
+            if number > last:
+                break
+            if number >= start:
+                lines.append(line.rstrip("\r\n")[:MAX_SNIPPET_LINE])
+    return lines
+
+
+def run_semgrep(source: Path, out: Path, _name: str) -> dict:
+    report = out / "semgrep.json"
+    # Only the bundled rules are used. The repository's .semgrepignore, .gitignore and
+    # "nosemgrep" comments must not hide anything.
+    execute(
+        [
+            "semgrep",
+            "scan",
+            f"--config={HOME / 'rules'}",
+            "--metrics=off",
+            "--disable-version-check",
+            "--disable-nosem",
+            "--no-git-ignore",
+            "--x-ignore-semgrepignore-files",
+            "--no-rewrite-rule-ids",
+            *(f"--exclude={p}" for p in ("node_modules", "vendor", "site-packages", "*.min.js")),
+            "--jobs=2",
+            "--timeout=10",
+            "--max-memory=1000",
+            "--quiet",
+            "--json",
+            f"--output={report}",
+            str(source),
+        ]
+    )
+    raw = json.loads(report.read_text("utf-8"))
+    report.unlink()
+
+    def relative(path: str) -> str | None:
+        try:
+            return Path(path).relative_to(source).as_posix()
+        except ValueError:
+            return None
+
+    findings = []
+    for item in raw["results"]:
+        path = relative(item["path"])
+        if path is None:
+            continue
+        start, end = item["start"]["line"], item["end"]["line"]
+        extra = item["extra"]
+        findings.append(
+            {
+                "rule_id": item["check_id"],
+                "message": extra["message"],
+                **{
+                    k: extra["metadata"][k]
+                    for k in ("title", "severity", "confidence", "cwe", "remediation")
+                },
+                "path": path,
+                "start_line": start,
+                "end_line": end,
+                "snippet": _snippet(source, path, start, end)
+                if len(findings) < MAX_FINDINGS
+                else [],
+            }
+        )
+    not_analysed, partly = set(), set()
+    for error in raw.get("errors") or []:
+        path = relative(error.get("path") or "")
+        if path is None:
+            if error.get("level") == "error":
+                raise ToolFailed("tool_error")
+            continue
+        # A "warn" is a file whose unparsable parts were skipped.
+        (partly if error.get("level") == "warn" else not_analysed).add(path)
+    return {
+        "findings": findings[:MAX_FINDINGS],
+        "total": len(findings),
+        "files_scanned": len(raw["paths"]["scanned"]),
+        "files_not_analysed": sorted(not_analysed)[:50],
+        "files_not_analysed_count": len(not_analysed),
+        "files_partly_analysed_count": len(partly - not_analysed),
+    }
+
+
+TOOLS = {"gitleaks": run_gitleaks, "syft": run_syft, "semgrep": run_semgrep}
+VERSION_ARGS = {
+    "gitleaks": ["gitleaks", "version"],
+    "syft": ["syft", "version", "-o", "json"],
+    "semgrep": ["semgrep", "--version"],
+}
 
 
 def tool_versions() -> dict[str, str]:

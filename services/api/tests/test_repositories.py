@@ -26,7 +26,7 @@ def test_zip_upload_runs_full_pipeline(client: TestClient, inline_scans: list) -
 
     scan = client.get(f"/api/v1/orgs/{org}/scans/{scan_id}").json()
     assert scan["status"] == "completed", scan
-    assert scan["stages_done"] == scan["stages_total"] == 8
+    assert scan["stages_done"] == scan["stages_total"] == 9
     assert [e["stage"] for e in scan["events"]][:1] == ["setup"]
     assert {m["path"] for m in scan["manifests"]} == {
         "package.json",

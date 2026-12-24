@@ -5,6 +5,7 @@ import { useDeferredValue, useState } from "react";
 
 import { PAGE_SIZE, Pager } from "@/components/findings-table";
 import { Panel, Section } from "@/components/page";
+import { SeverityBadge, severityLabel } from "@/components/severity";
 import { Input } from "@/components/ui/input";
 import {
   Table,
@@ -15,7 +16,7 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { errorMessage } from "@/lib/api";
-import { qs, useOrgId, useScanSbom, useScanSecrets } from "@/lib/queries";
+import { qs, useOrgId, useScanCode, useScanSbom, useScanSecrets } from "@/lib/queries";
 import type { LicenseCategory, ScanDetail } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
@@ -81,6 +82,103 @@ export function SecretsSection({ scan }: { scan: ScanDetail }) {
           </>
         )}
         <Pager page={page} total={secrets.data?.total ?? 0} onPage={setPage} />
+      </Panel>
+    </Section>
+  );
+}
+
+const LEVELS = ["high", "medium", "low"] as const;
+
+export function CodeSection({ scan }: { scan: ScanDetail }) {
+  const summary = scan.summary.code!;
+  const [severity, setSeverity] = useState<(typeof LEVELS)[number] | null>(null);
+  const [page, setPage] = useState(0);
+  const code = useScanCode(
+    useOrgId(),
+    scan.id,
+    qs({ severity, limit: PAGE_SIZE, offset: page * PAGE_SIZE }),
+  );
+  const items = code.data?.items;
+  const nothing = summary.files_scanned
+    ? "No rule matched. The rules cover common mistakes only, so this isn’t proof that the code is safe."
+    : "No JavaScript, TypeScript or Python files to check.";
+  return (
+    <Section
+      title={summary.findings ? `Possible code weaknesses (${summary.findings.toLocaleString()})` : "Possible code weaknesses"}
+      description={`SupplyGuard’s own Semgrep rules for JavaScript, TypeScript and Python; other languages aren’t checked.${
+        summary.files_scanned !== undefined
+          ? ` ${summary.files_scanned.toLocaleString()} files scanned.`
+          : ""
+      } Each match needs a person to confirm it.`}
+      actions={
+        summary.findings ? (
+          <div className="flex shrink-0 gap-1" role="group" aria-label="Filter by severity">
+            {LEVELS.filter((s) => summary.by_severity?.[s]).map((s) => (
+              <button
+                key={s}
+                type="button"
+                aria-pressed={severity === s}
+                onClick={() => {
+                  setSeverity(severity === s ? null : s);
+                  setPage(0);
+                }}
+                className={cn(
+                  "tnum rounded-md border px-2 py-1 text-xs transition-colors",
+                  severity === s
+                    ? "border-signal/40 bg-signal/10 text-foreground"
+                    : "text-muted-foreground hover:text-foreground",
+                )}
+              >
+                {severityLabel(s)} {summary.by_severity?.[s]}
+              </button>
+            ))}
+          </div>
+        ) : null
+      }
+    >
+      <Panel>
+        {missing(summary.status) ? (
+          <Message>Source code was not checked in this scan.</Message>
+        ) : code.isError ? (
+          <Message error>{errorMessage(code.error)}</Message>
+        ) : !items ? (
+          <Message>Loading…</Message>
+        ) : items.length === 0 ? (
+          <Message>{nothing}</Message>
+        ) : (
+          <ul className={cn("divide-y", code.isFetching && "opacity-60")}>
+            {items.map((f) => (
+              <li key={f.id} className="space-y-2 px-4 py-3">
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                  <SeverityBadge severity={f.severity} />
+                  <span className="text-sm font-medium">{f.title}</span>
+                  <span className="min-w-0 truncate font-mono text-xs text-muted-foreground" title={f.path}>
+                    {f.path}:{f.start_line}
+                  </span>
+                </div>
+                <p className="text-sm text-muted-foreground">{f.message}</p>
+                {f.snippet?.length ? (
+                  <pre className="overflow-x-auto rounded-md border bg-surface-raised px-3 py-2 font-mono text-xs">
+                    {f.snippet.map((line, i) => (
+                      <div key={i}>
+                        <span className="tnum mr-3 text-subtle select-none">{f.start_line + i}</span>
+                        {line}
+                      </div>
+                    ))}
+                  </pre>
+                ) : null}
+                <p className="text-sm">
+                  <span className="text-muted-foreground">Fix: </span>
+                  {f.remediation}
+                </p>
+                <p className="font-mono text-xs text-muted-foreground">
+                  {[f.rule_id, f.cwe, `${f.confidence} confidence`].filter(Boolean).join(" · ")}
+                </p>
+              </li>
+            ))}
+          </ul>
+        )}
+        <Pager page={page} total={code.data?.total ?? 0} onPage={setPage} />
       </Panel>
     </Section>
   );

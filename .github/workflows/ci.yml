@@ -74,4 +74,4 @@ jobs:
         run: >-
           docker run --rm --network none --read-only --tmpfs /tmp
           -v "$PWD/services/scanner:/opt/scanner:ro" supplyguard-scanner:dev
-          python /opt/scanner/selftest.py
+          python3 /opt/scanner/selftest.py

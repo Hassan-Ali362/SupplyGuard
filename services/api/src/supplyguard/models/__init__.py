@@ -10,12 +10,13 @@ from supplyguard.models.repos import (
     ScanStatus,
     SourceType,
 )
-from supplyguard.models.scanners import SbomComponent, SecretFinding
+from supplyguard.models.scanners import CodeFinding, SbomComponent, SecretFinding
 
 __all__ = [
     "Advisory",
     "AuditLog",
     "Base",
+    "CodeFinding",
     "Dependency",
     "DependencyEdge",
     "Finding",

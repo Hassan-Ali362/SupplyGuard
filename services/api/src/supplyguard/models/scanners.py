@@ -32,6 +32,32 @@ class SecretFinding(UUIDPk, Base):
     confidence: Mapped[str] = mapped_column(String(16), nullable=False)
 
 
+class CodeFinding(UUIDPk, Base):
+    """A possible weakness in the source code, matched by one of SupplyGuard's rules."""
+
+    __tablename__ = "code_findings"
+    __table_args__ = (Index("ix_code_findings_scan", "scan_id", "severity"),)
+
+    organization_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False
+    )
+    scan_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("scans.id", ondelete="CASCADE"), nullable=False
+    )
+    rule_id: Mapped[str] = mapped_column(String(128), nullable=False)
+    title: Mapped[str] = mapped_column(String(200), nullable=False)
+    message: Mapped[str] = mapped_column(Text, nullable=False)
+    remediation: Mapped[str] = mapped_column(Text, nullable=False)
+    severity: Mapped[str] = mapped_column(String(16), nullable=False)  # high|medium|low
+    confidence: Mapped[str] = mapped_column(String(16), nullable=False)  # high|medium|low
+    cwe: Mapped[str | None] = mapped_column(String(16))
+    path: Mapped[str] = mapped_column(String(1024), nullable=False)
+    start_line: Mapped[int] = mapped_column(Integer, nullable=False)
+    end_line: Mapped[int] = mapped_column(Integer, nullable=False)
+    # Matched lines, with possible secrets hidden. Null if secrets could not be checked.
+    snippet: Mapped[list[str] | None] = mapped_column(ARRAY(Text))
+
+
 class SbomComponent(UUIDPk, Base):
     """A component from the scan's CycloneDX SBOM. The documents are in object storage."""
 

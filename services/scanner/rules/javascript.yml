@@ -1,0 +1,367 @@
+# SupplyGuard's own Semgrep rules. rule_tests/ has a vulnerable (ruleid) and a safe (ok)
+# example for every rule, checked by selftest.py; add both when adding a rule.
+rules:
+  - id: js-code-injection
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: "Request data is evaluated as JavaScript, so a caller may be able to run code on the server."
+    metadata:
+      title: "Code injection"
+      severity: high
+      confidence: high
+      cwe: CWE-95
+      remediation: "Don't evaluate input. Use JSON.parse, or a parser that accepts only the values you expect."
+    mode: taint
+    pattern-sources:
+      - patterns:
+          - pattern-either:
+              - pattern: "$REQ.query"
+              - pattern: "$REQ.body"
+              - pattern: "$REQ.params"
+              - pattern: "$REQ.cookies"
+          - metavariable-regex:
+              metavariable: "$REQ"
+              regex: "^(req|request)$"
+    pattern-sinks:
+      - pattern: "eval(...)"
+      - pattern: "new Function(...)"
+      - pattern: "vm.runInNewContext(...)"
+      - pattern: "vm.runInThisContext(...)"
+    pattern-sanitizers:
+      - pattern: "parseInt(...)"
+      - pattern: "parseFloat(...)"
+      - pattern: "Number(...)"
+
+  - id: js-command-injection
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: "Request data reaches a shell command, so a caller may be able to run other commands."
+    metadata:
+      title: "Command injection"
+      severity: high
+      confidence: high
+      cwe: CWE-78
+      remediation: "Use execFile or spawn with an argument list and no shell, and allow only expected values."
+    mode: taint
+    pattern-sources:
+      - patterns:
+          - pattern-either:
+              - pattern: "$REQ.query"
+              - pattern: "$REQ.body"
+              - pattern: "$REQ.params"
+              - pattern: "$REQ.cookies"
+          - metavariable-regex:
+              metavariable: "$REQ"
+              regex: "^(req|request)$"
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: "exec($ARG, ...)"
+              - pattern: "execSync($ARG, ...)"
+              - pattern: "child_process.exec($ARG, ...)"
+              - pattern: "child_process.execSync($ARG, ...)"
+              - pattern: "cp.exec($ARG, ...)"
+              - pattern: "cp.execSync($ARG, ...)"
+          - focus-metavariable: "$ARG"
+    pattern-sanitizers:
+      - pattern: "parseInt(...)"
+      - pattern: "parseFloat(...)"
+      - pattern: "Number(...)"
+
+  - id: js-sql-injection
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: "Request data is part of the SQL text, so a caller may be able to change the query."
+    metadata:
+      title: "SQL injection"
+      severity: high
+      confidence: medium
+      cwe: CWE-89
+      remediation: "Use placeholders and pass the values separately, for example db.query('\u2026 WHERE id = ?', [id])."
+    mode: taint
+    pattern-sources:
+      - patterns:
+          - pattern-either:
+              - pattern: "$REQ.query"
+              - pattern: "$REQ.body"
+              - pattern: "$REQ.params"
+              - pattern: "$REQ.cookies"
+          - metavariable-regex:
+              metavariable: "$REQ"
+              regex: "^(req|request)$"
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: "$DB.query($ARG, ...)"
+              - pattern: "$DB.execute($ARG, ...)"
+              - pattern: "$DB.raw($ARG, ...)"
+              - pattern: "$DB.$queryRawUnsafe($ARG, ...)"
+          - focus-metavariable: "$ARG"
+    pattern-sanitizers:
+      - pattern: "parseInt(...)"
+      - pattern: "parseFloat(...)"
+      - pattern: "Number(...)"
+
+  - id: js-nosql-where-injection
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: "Request data is used in a MongoDB $where expression, which the database runs as JavaScript."
+    metadata:
+      title: "NoSQL injection"
+      severity: high
+      confidence: high
+      cwe: CWE-943
+      remediation: "Replace $where with ordinary query operators, and check that inputs have the expected type."
+    mode: taint
+    pattern-sources:
+      - patterns:
+          - pattern-either:
+              - pattern: "$REQ.query"
+              - pattern: "$REQ.body"
+              - pattern: "$REQ.params"
+              - pattern: "$REQ.cookies"
+          - metavariable-regex:
+              metavariable: "$REQ"
+              regex: "^(req|request)$"
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: "{..., $where: $ARG, ...}"
+          - focus-metavariable: "$ARG"
+    pattern-sanitizers:
+      - pattern: "parseInt(...)"
+      - pattern: "parseFloat(...)"
+      - pattern: "Number(...)"
+
+  - id: js-path-traversal
+    languages: [javascript, typescript]
+    severity: WARNING
+    message: "Request data is used in a file path, so a caller may be able to reach files outside the intended folder."
+    metadata:
+      title: "Path traversal"
+      severity: medium
+      confidence: medium
+      cwe: CWE-22
+      remediation: "Resolve the path and check that it stays inside the intended folder, or look files up by an id you control."
+    mode: taint
+    pattern-sources:
+      - patterns:
+          - pattern-either:
+              - pattern: "$REQ.query"
+              - pattern: "$REQ.body"
+              - pattern: "$REQ.params"
+              - pattern: "$REQ.cookies"
+          - metavariable-regex:
+              metavariable: "$REQ"
+              regex: "^(req|request)$"
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: "fs.readFile($ARG, ...)"
+              - pattern: "fs.readFileSync($ARG, ...)"
+              - pattern: "fs.createReadStream($ARG, ...)"
+              - pattern: "fs.writeFile($ARG, ...)"
+              - pattern: "fs.writeFileSync($ARG, ...)"
+              - pattern: "fs.unlink($ARG, ...)"
+              - pattern: "fs.unlinkSync($ARG, ...)"
+          - focus-metavariable: "$ARG"
+    pattern-sanitizers:
+      - pattern: "parseInt(...)"
+      - pattern: "parseFloat(...)"
+      - pattern: "Number(...)"
+
+  - id: js-ssrf
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: "The server requests an address taken from request data, so a caller may be able to reach internal systems."
+    metadata:
+      title: "Server-side request forgery"
+      severity: high
+      confidence: medium
+      cwe: CWE-918
+      remediation: "Choose the destination from a fixed list of hosts rather than from input."
+    mode: taint
+    pattern-sources:
+      - patterns:
+          - pattern-either:
+              - pattern: "$REQ.query"
+              - pattern: "$REQ.body"
+              - pattern: "$REQ.params"
+              - pattern: "$REQ.cookies"
+          - metavariable-regex:
+              metavariable: "$REQ"
+              regex: "^(req|request)$"
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: "fetch($ARG, ...)"
+              - pattern: "axios($ARG, ...)"
+              - pattern: "axios.get($ARG, ...)"
+              - pattern: "axios.post($ARG, ...)"
+              - pattern: "needle.get($ARG, ...)"
+              - pattern: "request.get($ARG, ...)"
+              - pattern: "got($ARG, ...)"
+              - pattern: "http.get($ARG, ...)"
+              - pattern: "https.get($ARG, ...)"
+          - focus-metavariable: "$ARG"
+    pattern-sanitizers:
+      - pattern: "parseInt(...)"
+      - pattern: "parseFloat(...)"
+      - pattern: "Number(...)"
+
+  - id: js-open-redirect
+    languages: [javascript, typescript]
+    severity: WARNING
+    message: "The redirect target comes from request data, so a link to this site can send people to another one."
+    metadata:
+      title: "Open redirect"
+      severity: medium
+      confidence: high
+      cwe: CWE-601
+      remediation: "Redirect only to paths or hosts on a fixed list."
+    mode: taint
+    pattern-sources:
+      - patterns:
+          - pattern-either:
+              - pattern: "$REQ.query"
+              - pattern: "$REQ.body"
+              - pattern: "$REQ.params"
+              - pattern: "$REQ.cookies"
+          - metavariable-regex:
+              metavariable: "$REQ"
+              regex: "^(req|request)$"
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: "$RES.redirect($ARG)"
+              - pattern: "$RES.redirect($CODE, $ARG)"
+          - focus-metavariable: "$ARG"
+    pattern-sanitizers:
+      - pattern: "parseInt(...)"
+      - pattern: "parseFloat(...)"
+      - pattern: "Number(...)"
+
+  - id: js-reflected-xss
+    languages: [javascript, typescript]
+    severity: WARNING
+    message: "Request data is written into the response without escaping, so a crafted link may run script in the reader's browser."
+    metadata:
+      title: "Cross-site scripting"
+      severity: medium
+      confidence: medium
+      cwe: CWE-79
+      remediation: "Render through a template engine that escapes output, or send the data with res.json."
+    mode: taint
+    pattern-sources:
+      - patterns:
+          - pattern-either:
+              - pattern: "$REQ.query"
+              - pattern: "$REQ.body"
+              - pattern: "$REQ.params"
+              - pattern: "$REQ.cookies"
+          - metavariable-regex:
+              metavariable: "$REQ"
+              regex: "^(req|request)$"
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: "$RES.send($ARG)"
+              - pattern: "$RES.write($ARG)"
+          - focus-metavariable: "$ARG"
+    pattern-sanitizers:
+      - pattern: "parseInt(...)"
+      - pattern: "parseFloat(...)"
+      - pattern: "Number(...)"
+      - pattern: "encodeURIComponent(...)"
+      - pattern: "escape(...)"
+      - pattern: "escapeHtml(...)"
+      - pattern: "$X.escape(...)"
+
+  - id: js-unsafe-html
+    languages: [javascript, typescript]
+    severity: WARNING
+    message: "A value that isn't a fixed string is inserted as HTML. If it can contain user input, it can run script."
+    metadata:
+      title: "Unescaped HTML in the page"
+      severity: medium
+      confidence: low
+      cwe: CWE-79
+      remediation: "Use textContent, or sanitise the HTML first with a maintained library such as DOMPurify."
+    pattern-either:
+      - patterns:
+          - pattern-either:
+              - pattern: "$EL.innerHTML = $V"
+              - pattern: "$EL.outerHTML = $V"
+              - pattern: "document.write($V)"
+          - pattern-not: "$EL.innerHTML = \"...\""
+          - pattern-not: "$EL.outerHTML = \"...\""
+          - pattern-not: "document.write(\"...\")"
+          - pattern-not: "$EL.innerHTML = DOMPurify.sanitize(...)"
+          - pattern-not: "$EL.outerHTML = DOMPurify.sanitize(...)"
+
+  - id: js-insecure-deserialization
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: "node-serialize can run code that is embedded in the data it reads."
+    metadata:
+      title: "Insecure deserialisation"
+      severity: high
+      confidence: high
+      cwe: CWE-502
+      remediation: "Use JSON.parse, and validate the result."
+    pattern-either:
+      - pattern: "require(\"node-serialize\").unserialize(...)"
+      - patterns:
+          - pattern-inside: "$S = require(\"node-serialize\");\n..."
+          - pattern: "$S.unserialize(...)"
+      - patterns:
+          - pattern-inside: "import $S from \"node-serialize\";\n..."
+          - pattern: "$S.unserialize(...)"
+
+  - id: js-weak-hash
+    languages: [javascript, typescript]
+    severity: INFO
+    message: "MD5 and SHA-1 are broken for security uses such as passwords and signatures."
+    metadata:
+      title: "Weak hash"
+      severity: low
+      confidence: medium
+      cwe: CWE-328
+      remediation: "Use SHA-256 or stronger. For passwords use argon2, scrypt or bcrypt."
+    pattern-either:
+      - pattern: "$C.createHash(\"md5\")"
+      - pattern: "$C.createHash(\"sha1\")"
+
+  - id: js-tls-verification-disabled
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: "TLS certificates aren't checked, so someone on the network could impersonate the server."
+    metadata:
+      title: "Certificate checks turned off"
+      severity: high
+      confidence: high
+      cwe: CWE-295
+      remediation: "Remove this setting. For a private certificate authority, pass its certificate in the ca option."
+    pattern-either:
+      - pattern: "{..., rejectUnauthorized: false, ...}"
+      - pattern: "process.env.NODE_TLS_REJECT_UNAUTHORIZED = \"0\""
+      - pattern: "process.env.NODE_TLS_REJECT_UNAUTHORIZED = 0"
+
+  - id: js-insecure-random-token
+    languages: [javascript, typescript]
+    severity: WARNING
+    message: "Math.random is predictable, and this value looks like a token, password or secret."
+    metadata:
+      title: "Predictable random value"
+      severity: medium
+      confidence: medium
+      cwe: CWE-338
+      remediation: "Use crypto.randomBytes or crypto.randomUUID."
+    pattern-either:
+      - patterns:
+          - pattern-either:
+              - pattern: "$NAME = <... Math.random() ...>"
+              - pattern: "{..., $NAME: <... Math.random() ...>, ...}"
+          - metavariable-regex:
+              metavariable: "$NAME"
+              regex: "(?i).*(token|passw|secret|session|otp|nonce).*"

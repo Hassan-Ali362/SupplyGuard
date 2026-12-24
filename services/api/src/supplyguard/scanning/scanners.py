@@ -1,4 +1,4 @@
-"""Secret and SBOM stages. The tools run in the isolated scanner container; here their
+"""Secret, code and SBOM stages. The tools run in the isolated scanner container; here their
 output is validated and stored. Each stage returns False when its results are missing or
 incomplete, so the scan is reported as partial rather than clean."""
 
@@ -7,19 +7,21 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import insert
+from sqlalchemy import insert, select
 from sqlalchemy.orm import Session
 
 from supplyguard.licensing import CATEGORIES, categorise
 from supplyguard.logging import log
-from supplyguard.models import SbomComponent, Scan, ScanEvent, SecretFinding
+from supplyguard.models import CodeFinding, SbomComponent, Scan, ScanEvent, SecretFinding
 from supplyguard.scanning.toolrunner import ToolResult, run_tool
 from supplyguard.storage import get_storage, sbom_key
 
 SBOM_FILES = {"cyclonedx": "cyclonedx.json", "spdx": "spdx.json"}
-_MAX_SECRETS = 5000
+_MAX_FINDINGS = 5000
 _MAX_COMPONENTS = 50_000
 _MAX_SBOM_BYTES = 200 * 1024 * 1024
+_LEVELS = ("high", "medium", "low")
+HIDDEN_LINE = "[hidden: possible secret]"
 _HEURISTIC_RULES = {"generic-api-key"}
 
 
@@ -74,7 +76,7 @@ def scan_secrets(db: Session, scan: Scan) -> bool:
             "entropy": f["entropy"] if isinstance(f.get("entropy"), int | float) else None,
             "confidence": "heuristic" if f.get("rule_id") in _HEURISTIC_RULES else "specific",
         }
-        for f in raw[:_MAX_SECRETS]
+        for f in raw[:_MAX_FINDINGS]
         if isinstance(f, dict)
     ]
     if rows:
@@ -105,6 +107,96 @@ def scan_secrets(db: Session, scan: Scan) -> bool:
     )
     if not complete:
         _event(db, scan, "secrets", f"Only the first {len(rows)} secrets were stored", level="warn")
+    return complete
+
+
+def _snippet(finding: dict[str, Any], secret_lines: set[tuple[str, int]]) -> list[str]:
+    lines = finding.get("snippet")
+    if not isinstance(lines, list):
+        return []
+    path, first = _text(finding.get("path"), 1024), _line(finding.get("start_line"))
+    return [
+        HIDDEN_LINE if (path, first + i) in secret_lines else _text(line, 200)
+        for i, line in enumerate(lines[:6])
+    ]
+
+
+def scan_code(db: Session, scan: Scan) -> bool:
+    """Runs after scan_secrets, whose results decide which excerpt lines are hidden."""
+    with run_tool("semgrep", scan.id, scan.repository.name) as result:
+        if result.status != "ok":
+            return _not_run(db, scan, "code", result, "Source code was not checked for weaknesses.")
+        data = result.data
+    raw = data.get("findings") or []
+    total = max(_line(data.get("total")), len(raw))
+    secrets_checked = ((scan.summary or {}).get("secrets") or {}).get("status") == "complete"
+    secret_lines = {
+        (path, line)
+        for path, start, end in db.execute(
+            select(SecretFinding.path, SecretFinding.start_line, SecretFinding.end_line).where(
+                SecretFinding.scan_id == scan.id
+            )
+        )
+        for line in range(start, min(end, start + 10_000) + 1)
+    }
+    rows = [
+        {
+            "organization_id": scan.organization_id,
+            "scan_id": scan.id,
+            "rule_id": _text(f.get("rule_id"), 128),
+            "title": _text(f.get("title"), 200),
+            "message": _text(f.get("message"), 1000),
+            "remediation": _text(f.get("remediation"), 1000),
+            "severity": f["severity"] if f.get("severity") in _LEVELS else "medium",
+            "confidence": f["confidence"] if f.get("confidence") in _LEVELS else "low",
+            "cwe": _text(f.get("cwe"), 16) or None,
+            "path": _text(f.get("path"), 1024),
+            "start_line": _line(f.get("start_line")),
+            "end_line": _line(f.get("end_line")),
+            "snippet": _snippet(f, secret_lines) if secrets_checked else None,
+        }
+        for f in raw[:_MAX_FINDINGS]
+        if isinstance(f, dict)
+    ]
+    if rows:
+        db.execute(insert(CodeFinding), rows)
+    scanned = _line(data.get("files_scanned"))
+    skipped = _line(data.get("files_not_analysed_count"))
+    partly = _line(data.get("files_partly_analysed_count"))
+    complete = total <= len(rows) and not skipped
+    by_severity = Counter(r["severity"] for r in rows)
+    scan.summary = {
+        **(scan.summary or {}),
+        "code": {
+            "status": "complete" if complete else "incomplete",
+            "tool": "semgrep",
+            "version": result.version,
+            "findings": total,
+            "stored": len(rows),
+            "by_severity": {s: by_severity[s] for s in _LEVELS},
+            "files_scanned": scanned,
+            "files_not_analysed": skipped,
+            "files_partly_analysed": partly,
+            "languages": ["JavaScript", "TypeScript", "Python"],
+        },
+    }
+    _event(
+        db,
+        scan,
+        "code",
+        f"Semgrep {result.version}: {total} possible weaknesses in {scanned} files scanned",
+        findings=total,
+        files=scanned,
+    )
+    if skipped or partly:
+        _event(
+            db,
+            scan,
+            "code",
+            f"{skipped} files could not be analysed and {partly} only in part",
+            level="warn",
+            files=[_text(p, 1024) for p in (data.get("files_not_analysed") or [])[:50]],
+        )
     return complete
 
 

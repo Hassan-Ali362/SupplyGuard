@@ -13,7 +13,7 @@
                        (archives, SBOMs)    workspaces volume (disposable)
                                                   │ job files (scanjobs volume)
                                                   ▼
-                                            scanner (Gitleaks, Syft; no network)
+                                            scanner (Gitleaks, Syft, Semgrep; no network)
 ```
 
 | Service | Role | Network exposure |
@@ -46,7 +46,7 @@ instead, strips hop-by-hop headers, and reads the API address at runtime.
 3. **Claim (worker).** `UPDATE … WHERE status='queued'` — exactly one delivery runs a scan.
 4. **Stages.** `fetch` (GitHub download, or the stored archive) → `extract` (defensive
    extraction into a per-scan workspace) → `detect` (manifests, lockfiles, languages) →
-   `secrets` (Gitleaks) → `sbom` (Syft; documents stored under `sboms/<org>/<scan>/`) →
+   `secrets` (Gitleaks) → `code` (Semgrep, bundled rules) → `sbom` (Syft; documents stored under `sboms/<org>/<scan>/`) →
    `dependencies` (lockfiles parsed into one deduplicated graph per scan; nothing is
    installed or executed) → `vulnerabilities` (registry packages checked against OSV.dev;
    advisories cached globally, findings stored per scan).
@@ -67,6 +67,7 @@ users ─< memberships >─ organizations ─< repositories ─< scans ─< scan
   │                          │                              ├──< scan_manifests
   └─< user_sessions          └─< audit_logs                 ├──< dependencies ─< dependency_edges
                                                             ├──< secret_findings
+                                                            ├──< code_findings
                                                             ├──< sbom_components
                                                             └──< findings >── advisories (global)
 ```

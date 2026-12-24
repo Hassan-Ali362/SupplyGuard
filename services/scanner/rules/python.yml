@@ -1,0 +1,281 @@
+# SupplyGuard's own Semgrep rules. rule_tests/ has a vulnerable (ruleid) and a safe (ok)
+# example for every rule, checked by selftest.py; add both when adding a rule.
+rules:
+  - id: py-code-injection
+    languages: [python]
+    severity: ERROR
+    message: "Request data is evaluated as Python, so a caller may be able to run code on the server."
+    metadata:
+      title: "Code injection"
+      severity: high
+      confidence: high
+      cwe: CWE-95
+      remediation: "Don't evaluate input. Use json.loads or ast.literal_eval, and validate the result."
+    mode: taint
+    pattern-sources:
+      - pattern: "flask.request.$ANY"
+      - patterns:
+          - pattern-either:
+              - pattern: "request.args"
+              - pattern: "request.form"
+              - pattern: "request.values"
+              - pattern: "request.json"
+              - pattern: "request.data"
+              - pattern: "request.cookies"
+              - pattern: "request.headers"
+              - pattern: "request.files"
+              - pattern: "request.GET"
+              - pattern: "request.POST"
+              - pattern: "request.get_json(...)"
+    pattern-sinks:
+      - pattern: "eval(...)"
+      - pattern: "exec(...)"
+    pattern-sanitizers:
+      - pattern: "int(...)"
+      - pattern: "float(...)"
+      - pattern: "uuid.UUID(...)"
+
+  - id: py-command-injection
+    languages: [python]
+    severity: ERROR
+    message: "A command built from other values is run through a shell. If any of them can come from outside, other commands can be run."
+    metadata:
+      title: "Command injection"
+      severity: high
+      confidence: medium
+      cwe: CWE-78
+      remediation: "Pass a list of arguments to subprocess.run and leave shell off."
+    pattern-either:
+      - patterns:
+          - pattern-either:
+              - pattern: "subprocess.$F(..., shell=True, ...)"
+              - pattern: "os.system(...)"
+              - pattern: "os.popen(...)"
+          - pattern-not: "subprocess.$F(\"...\", ..., shell=True, ...)"
+          - pattern-not: "os.system(\"...\")"
+          - pattern-not: "os.popen(\"...\")"
+
+  - id: py-sql-injection
+    languages: [python]
+    severity: ERROR
+    message: "The SQL text is assembled from other values. If any of them can come from outside, the query can be changed."
+    metadata:
+      title: "SQL injection"
+      severity: high
+      confidence: medium
+      cwe: CWE-89
+      remediation: "Use placeholders and pass the values separately, for example cur.execute('\u2026 WHERE id = %s', (id,))."
+    pattern-either:
+      - patterns:
+          - pattern-either:
+              - pattern: "$DB.execute(f\"...{$X}...\", ...)"
+              - pattern: "$DB.execute(\"...\" + $X, ...)"
+              - pattern: "$DB.execute(\"...\" % $X, ...)"
+              - pattern: "$DB.execute(\"...\".format(...), ...)"
+              - pattern: "$DB.executemany(f\"...{$X}...\", ...)"
+
+  - id: py-path-traversal
+    languages: [python]
+    severity: WARNING
+    message: "Request data is used in a file path, so a caller may be able to reach files outside the intended folder."
+    metadata:
+      title: "Path traversal"
+      severity: medium
+      confidence: medium
+      cwe: CWE-22
+      remediation: "Resolve the path and check that it stays inside the intended folder. In Flask, use send_from_directory."
+    mode: taint
+    pattern-sources:
+      - pattern: "flask.request.$ANY"
+      - patterns:
+          - pattern-either:
+              - pattern: "request.args"
+              - pattern: "request.form"
+              - pattern: "request.values"
+              - pattern: "request.json"
+              - pattern: "request.data"
+              - pattern: "request.cookies"
+              - pattern: "request.headers"
+              - pattern: "request.files"
+              - pattern: "request.GET"
+              - pattern: "request.POST"
+              - pattern: "request.get_json(...)"
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: "open($ARG, ...)"
+              - pattern: "send_file($ARG, ...)"
+              - pattern: "flask.send_file($ARG, ...)"
+          - focus-metavariable: "$ARG"
+    pattern-sanitizers:
+      - pattern: "int(...)"
+      - pattern: "float(...)"
+      - pattern: "uuid.UUID(...)"
+      - pattern: "secure_filename(...)"
+      - pattern: "werkzeug.utils.secure_filename(...)"
+
+  - id: py-ssrf
+    languages: [python]
+    severity: ERROR
+    message: "The server requests an address taken from request data, so a caller may be able to reach internal systems."
+    metadata:
+      title: "Server-side request forgery"
+      severity: high
+      confidence: medium
+      cwe: CWE-918
+      remediation: "Choose the destination from a fixed list of hosts rather than from input."
+    mode: taint
+    pattern-sources:
+      - pattern: "flask.request.$ANY"
+      - patterns:
+          - pattern-either:
+              - pattern: "request.args"
+              - pattern: "request.form"
+              - pattern: "request.values"
+              - pattern: "request.json"
+              - pattern: "request.data"
+              - pattern: "request.cookies"
+              - pattern: "request.headers"
+              - pattern: "request.files"
+              - pattern: "request.GET"
+              - pattern: "request.POST"
+              - pattern: "request.get_json(...)"
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: "requests.$M($ARG, ...)"
+              - pattern: "httpx.$M($ARG, ...)"
+              - pattern: "urllib.request.urlopen($ARG, ...)"
+          - focus-metavariable: "$ARG"
+    pattern-sanitizers:
+      - pattern: "int(...)"
+      - pattern: "float(...)"
+      - pattern: "uuid.UUID(...)"
+
+  - id: py-template-injection
+    languages: [python]
+    severity: ERROR
+    message: "Request data becomes part of the template itself, so a caller may be able to run code on the server."
+    metadata:
+      title: "Template injection"
+      severity: high
+      confidence: high
+      cwe: CWE-1336
+      remediation: "Keep the template fixed and pass the data as variables."
+    mode: taint
+    pattern-sources:
+      - pattern: "flask.request.$ANY"
+      - patterns:
+          - pattern-either:
+              - pattern: "request.args"
+              - pattern: "request.form"
+              - pattern: "request.values"
+              - pattern: "request.json"
+              - pattern: "request.data"
+              - pattern: "request.cookies"
+              - pattern: "request.headers"
+              - pattern: "request.files"
+              - pattern: "request.GET"
+              - pattern: "request.POST"
+              - pattern: "request.get_json(...)"
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: "render_template_string($ARG, ...)"
+              - pattern: "flask.render_template_string($ARG, ...)"
+          - focus-metavariable: "$ARG"
+    pattern-sanitizers:
+      - pattern: "int(...)"
+      - pattern: "float(...)"
+      - pattern: "uuid.UUID(...)"
+
+  - id: py-insecure-deserialization
+    languages: [python]
+    severity: WARNING
+    message: "Loading pickled data can run code that is embedded in it."
+    metadata:
+      title: "Insecure deserialisation"
+      severity: medium
+      confidence: medium
+      cwe: CWE-502
+      remediation: "Use JSON for anything that could come from outside the program."
+    pattern-either:
+      - pattern: "pickle.loads(...)"
+      - pattern: "pickle.load(...)"
+      - pattern: "marshal.loads(...)"
+      - pattern: "dill.loads(...)"
+
+  - id: py-unsafe-yaml-load
+    languages: [python]
+    severity: ERROR
+    message: "This loader can create arbitrary Python objects from the YAML it reads."
+    metadata:
+      title: "Unsafe YAML loading"
+      severity: high
+      confidence: high
+      cwe: CWE-502
+      remediation: "Use yaml.safe_load."
+    pattern-either:
+      - pattern: "yaml.unsafe_load(...)"
+      - pattern: "yaml.load(..., Loader=yaml.Loader)"
+      - pattern: "yaml.load(..., Loader=yaml.UnsafeLoader)"
+      - pattern: "yaml.load($X)"
+
+  - id: py-tls-verification-disabled
+    languages: [python]
+    severity: ERROR
+    message: "TLS certificates aren't checked, so someone on the network could impersonate the server."
+    metadata:
+      title: "Certificate checks turned off"
+      severity: high
+      confidence: high
+      cwe: CWE-295
+      remediation: "Remove verify=False. For a private certificate authority, pass the path of its certificate."
+    pattern-either:
+      - pattern: "requests.$M(..., verify=False, ...)"
+      - pattern: "httpx.$M(..., verify=False, ...)"
+      - pattern: "ssl._create_unverified_context(...)"
+
+  - id: py-weak-hash
+    languages: [python]
+    severity: INFO
+    message: "MD5 and SHA-1 are broken for security uses such as passwords and signatures."
+    metadata:
+      title: "Weak hash"
+      severity: low
+      confidence: medium
+      cwe: CWE-328
+      remediation: "Use SHA-256 or stronger. For passwords use argon2, scrypt or bcrypt. If this isn't for security, pass usedforsecurity=False."
+    pattern-either:
+      - patterns:
+          - pattern-either:
+              - pattern: "hashlib.md5(...)"
+              - pattern: "hashlib.sha1(...)"
+          - pattern-not: "hashlib.$H(..., usedforsecurity=False, ...)"
+
+  - id: py-flask-debug
+    languages: [python]
+    severity: WARNING
+    message: "Flask's debugger lets anyone who can reach it run code on the server."
+    metadata:
+      title: "Debug mode turned on"
+      severity: medium
+      confidence: high
+      cwe: CWE-489
+      remediation: "Turn debug off in code, and enable it only on a developer's machine with flask run --debug."
+    pattern-either:
+      - patterns:
+          - pattern: "$APP.run(..., debug=True, ...)"
+
+  - id: py-insecure-temp-file
+    languages: [python]
+    severity: INFO
+    message: "tempfile.mktemp returns a name that another process can take before the file is created."
+    metadata:
+      title: "Unsafe temporary file"
+      severity: low
+      confidence: high
+      cwe: CWE-377
+      remediation: "Use tempfile.NamedTemporaryFile or tempfile.mkstemp."
+    pattern-either:
+      - pattern: "tempfile.mktemp(...)"

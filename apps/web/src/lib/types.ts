@@ -182,6 +182,15 @@ export interface ScanSummary {
     by_confidence?: Partial<Record<"specific" | "heuristic", number>>;
     history_scanned?: boolean;
   };
+  code?: ToolSummary & {
+    findings?: number;
+    stored?: number;
+    by_severity?: Record<"high" | "medium" | "low", number>;
+    files_scanned?: number;
+    files_not_analysed?: number;
+    files_partly_analysed?: number;
+    languages?: string[];
+  };
   sbom?: ToolSummary & {
     components?: number;
     stored?: number;
@@ -217,6 +226,25 @@ export interface SecretPage {
     end_line: number;
     entropy: number | null;
     confidence: "specific" | "heuristic";
+  }[];
+  total: number;
+  status: ToolStatus;
+}
+
+export interface CodeFindingPage {
+  items: {
+    id: string;
+    rule_id: string;
+    title: string;
+    message: string;
+    remediation: string;
+    severity: "high" | "medium" | "low";
+    confidence: "high" | "medium" | "low";
+    cwe: string | null;
+    path: string;
+    start_line: number;
+    end_line: number;
+    snippet: string[] | null;
   }[];
   total: number;
   status: ToolStatus;

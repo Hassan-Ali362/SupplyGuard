@@ -33,6 +33,12 @@ COMPONENTS = [
 ]  # fmt: skip
 
 
+def _code(path: str, start: int, end: int, snippet: list[str], severity: str = "high") -> dict:
+    return {"rule_id": "js-x", "title": "T", "message": "M", "remediation": "R", "cwe": "CWE-1",
+            "severity": severity, "confidence": "high", "path": path, "start_line": start,
+            "end_line": end, "snippet": snippet}  # fmt: skip
+
+
 def _scan(client: TestClient) -> tuple[str, dict]:
     org = register(client)["memberships"][0]["organization"]["id"]
     resp = client.post(
@@ -90,7 +96,51 @@ def test_secrets_and_sbom_end_to_end(client: TestClient, fake_scanner: FakeScann
     assert not get_storage().exists(key)
 
 
-@pytest.mark.parametrize("tool,stage", [("gitleaks", "secrets"), ("syft", "sbom")])
+def test_code_findings_hide_secret_lines(client: TestClient, fake_scanner: FakeScanner) -> None:
+    fake_scanner.secrets = SECRETS  # a.js:9 and b.js:2
+    fake_scanner.code = [
+        _code("z.js", 2, 2, ["const n = 1"], "low"),
+        _code("b.js", 1, 3, ["one", "token = 'raw-secret-value'", "three"]),
+    ]
+    org, scan = _scan(client)
+    base = f"/api/v1/orgs/{org}/scans/{scan['id']}"
+    assert scan["status"] == "completed"
+    assert scan["summary"]["code"]["by_severity"] == {"high": 1, "medium": 0, "low": 1}
+    page = client.get(f"{base}/code")
+    first, second = page.json()["items"]
+    assert first["snippet"] == ["one", "[hidden: possible secret]", "three"]
+    assert second["snippet"] == ["const n = 1"]  # same line number, different file
+    assert "raw-secret-value" not in page.text
+    low = client.get(f"{base}/code", params={"severity": "low"}).json()
+    assert (low["total"], low["items"][0]["path"]) == (1, "z.js")
+    other = TestClient(client.app, headers={"Origin": "http://localhost:3000"})
+    register(other, "other@example.com", "Other")
+    assert other.get(f"{base}/code").status_code == 404
+
+
+def test_no_code_excerpts_when_secrets_were_not_checked(
+    client: TestClient, fake_scanner: FakeScanner
+) -> None:
+    fake_scanner.fail["gitleaks"] = ToolResult("failed", "timeout")
+    fake_scanner.code = [_code("b.js", 1, 1, ["token = 'raw-secret-value'"])]
+    org, scan = _scan(client)
+    page = client.get(f"/api/v1/orgs/{org}/scans/{scan['id']}/code")
+    assert page.json()["items"][0]["snippet"] is None
+    assert "raw-secret-value" not in page.text
+
+
+def test_unanalysed_code_file_makes_scan_partial(
+    client: TestClient, fake_scanner: FakeScanner
+) -> None:
+    fake_scanner.code_extra = {"files_not_analysed": ["a.js"], "files_not_analysed_count": 1}
+    _, scan = _scan(client)
+    assert scan["status"] == "partial"
+    assert scan["summary"]["code"]["status"] == "incomplete"
+
+
+@pytest.mark.parametrize(
+    "tool,stage", [("gitleaks", "secrets"), ("semgrep", "code"), ("syft", "sbom")]
+)
 def test_missing_scanner_is_partial_not_clean(
     client: TestClient, fake_scanner: FakeScanner, tool: str, stage: str
 ) -> None:

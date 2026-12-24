@@ -125,12 +125,14 @@ def fake_osv(monkeypatch: pytest.MonkeyPatch) -> FakeOsv:
 
 
 class FakeScanner:
-    """Stands in for the scanner container. By default both tools succeed and find
-    nothing; tests set `secrets`, `components` or `fail` ({tool: ToolResult})."""
+    """Stands in for the scanner container. By default the tools succeed and find
+    nothing; tests set `secrets`, `code`, `components` or `fail` ({tool: ToolResult})."""
 
     def __init__(self, directory: Path) -> None:
         self.directory = directory
         self.secrets: list[dict] = []
+        self.code: list[dict] = []
+        self.code_extra: dict = {}
         self.components: list[dict] = []
         self.fail: dict = {}
 
@@ -144,6 +146,10 @@ class FakeScanner:
         if tool == "gitleaks":
             data = {"findings": self.secrets, "total": len(self.secrets)}
             yield ToolResult("ok", None, "test", data, self.directory)
+            return
+        if tool == "semgrep":
+            data = {"findings": self.code, "total": len(self.code), "files_scanned": 2}
+            yield ToolResult("ok", None, "test", data | self.code_extra, self.directory)
             return
         cyclonedx = {"bomFormat": "CycloneDX", "components": self.components}
         (self.directory / "cyclonedx.json").write_text(json.dumps(cyclonedx), "utf-8")

@@ -95,7 +95,7 @@ services:
     cpus: 2
     pids_limit: 256
 
-  # Runs Gitleaks and Syft over untrusted source trees. No network, no credentials, and a
+  # Runs Gitleaks, Syft and Semgrep over untrusted source trees. No network, no credentials, and a
   # read-only view of the source; it exchanges job files with the worker (runner.py).
   scanner:
     image: supplyguard-scanner:dev
@@ -110,7 +110,7 @@ services:
     volumes:
       - workspaces:/data/workspaces:ro
       - scanjobs:/data/scanjobs
-    mem_limit: 1g
+    mem_limit: 1536m
     cpus: 2
     pids_limit: 128
 

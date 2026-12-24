@@ -6,6 +6,7 @@ import { ApiError, api } from "@/lib/api";
 import { useOrgStore } from "@/lib/org-store";
 import type {
   AttackGraph,
+  CodeFindingPage,
   ComponentPage,
   DependencyPage,
   Ecosystem,
@@ -87,6 +88,15 @@ export function useScanSecrets(org: string | null, scanId: string, query: string
   return useQuery({
     queryKey: ["org", org ?? "", "scan", scanId, "secrets", query] as const,
     queryFn: () => api<SecretPage>(`/orgs/${org}/scans/${scanId}/secrets${query}`),
+    enabled: !!org,
+    placeholderData: (prev) => prev,
+  });
+}
+
+export function useScanCode(org: string | null, scanId: string, query: string) {
+  return useQuery({
+    queryKey: ["org", org ?? "", "scan", scanId, "code", query] as const,
+    queryFn: () => api<CodeFindingPage>(`/orgs/${org}/scans/${scanId}/code${query}`),
     enabled: !!org,
     placeholderData: (prev) => prev,
   });

@@ -31,7 +31,7 @@ from supplyguard.scanning.analysis import (
     analyse_vulnerabilities,
     score_scan,
 )
-from supplyguard.scanning.scanners import build_sbom, scan_secrets
+from supplyguard.scanning.scanners import build_sbom, scan_code, scan_secrets
 from supplyguard.storage import archive_key, get_storage
 
 STAGES = (
@@ -39,6 +39,7 @@ STAGES = (
     "extract",
     "detect",
     "secrets",
+    "code",
     "sbom",
     "dependencies",
     "vulnerabilities",
@@ -137,6 +138,8 @@ def run_scan(scan_id: uuid.UUID) -> None:
                 manifests = _detect(db, scan, source_root)
             with _stage(db, scan, "secrets"):
                 secrets_complete = scan_secrets(db, scan)
+            with _stage(db, scan, "code"):
+                code_complete = scan_code(db, scan)
             with _stage(db, scan, "sbom"):
                 sbom_complete = build_sbom(db, scan)
             with _stage(db, scan, "dependencies"):
@@ -148,7 +151,9 @@ def run_scan(scan_id: uuid.UUID) -> None:
 
             # PARTIAL: the scan finished, but some analysis could not be done, so missing
             # findings must not be read as "no issues".
-            complete = all((deps.complete, advisories_complete, secrets_complete, sbom_complete))
+            complete = all(
+                (deps.complete, advisories_complete, secrets_complete, code_complete, sbom_complete)
+            )
             scan.status = ScanStatus.COMPLETED if complete else ScanStatus.PARTIAL
             scan.current_stage = None
             scan.finished_at = datetime.now(UTC)
