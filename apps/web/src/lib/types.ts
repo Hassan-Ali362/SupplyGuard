@@ -105,6 +105,8 @@ export interface VulnerabilitySummary {
   malicious?: number;
   withdrawn_skipped?: number;
   advisories_missing?: string[];
+  /** RustSec notices such as "unmaintained". Not vulnerabilities, so not scored. */
+  notices?: { id: string; kind: string; package: string; version: string; summary: string | null }[];
 }
 
 export interface LockfileReport {

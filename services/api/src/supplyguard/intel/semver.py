@@ -57,7 +57,13 @@ class Scheme:
 
 
 NPM = Scheme(parse, _ZERO)
-SCHEMES = {"npm": NPM, "PyPI": Scheme(pep440.parse, pep440.ZERO)}
+SCHEMES = {
+    "npm": NPM,
+    "PyPI": Scheme(pep440.parse, pep440.ZERO),
+    # Both use Semantic Versioning; Go writes a leading "v", which parse() accepts.
+    "Go": NPM,
+    "crates.io": NPM,
+}
 
 
 def range_affects(events: list[dict[str, str]], version: Any, scheme: Scheme = NPM) -> bool | None:

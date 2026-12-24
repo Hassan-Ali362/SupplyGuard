@@ -19,6 +19,8 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
 from supplyguard.config import get_settings
+from supplyguard.deps.cargo import crate_name, declared_kinds, parse_cargo_lock
+from supplyguard.deps.golang import parse_go_mod
 from supplyguard.deps.graph import Ident, ScanGraph, merge
 from supplyguard.deps.model import LockfileError, LockGraph
 from supplyguard.deps.npm import parse_package_lock
@@ -95,7 +97,10 @@ def _read_text(source_root: Path, relative: str) -> str | None:
 
 
 def _parse_one(
-    source_root: Path, lockfile: DetectedManifest, package_jsons: list[str]
+    source_root: Path,
+    lockfile: DetectedManifest,
+    package_jsons: list[str],
+    cargo_tomls: list[str],
 ) -> LockGraph:
     full = source_root / lockfile.path
     if lockfile.size_bytes > get_settings().max_lockfile_bytes:
@@ -107,6 +112,18 @@ def _parse_one(
     directory = posixpath.dirname(lockfile.path)
     package_json = _read_json(full.parent / "package.json")
 
+    if lockfile.ecosystem == "go":
+        return parse_go_mod(text, lockfile.path)
+    if lockfile.ecosystem == "cargo":
+        prefix = f"{directory}/" if directory else ""
+        below = sorted(
+            (p for p in cargo_tomls if p.startswith(prefix)), key=lambda p: (p.count("/"), p)
+        )
+        if f"{prefix}Cargo.toml" not in below:
+            below.insert(0, f"{prefix}Cargo.toml")
+        return parse_cargo_lock(
+            text, lockfile.path, [_read_toml(source_root / p) or {} for p in below]
+        )
     if lockfile.ecosystem == "pypi":
         if lockfile.tool == "pip":
             return parse_requirements(
@@ -150,7 +167,21 @@ def _covered_by_lock(graph: LockGraph, graphs: list[LockGraph]) -> str | None:
     return None
 
 
-def _not_analysed(source_root: Path, paths: list[str], analysed: list[str]) -> list[str]:
+def _cargo_covered(manifest: dict[str, Any], path: str, graphs: list[LockGraph]) -> bool:
+    """Workspace members share the Cargo.lock of a directory above them."""
+    name = crate_name(manifest)
+    for graph in graphs:
+        directory = posixpath.dirname(graph.lockfile)
+        if graph.ecosystem != "cargo" or (directory and not path.startswith(f"{directory}/")):
+            continue
+        if any(p.first_party and p.name == name for p in graph.packages.values()):
+            return True
+    return False
+
+
+def _not_analysed(
+    source_root: Path, paths: list[str], analysed: list[str], graphs: list[LockGraph]
+) -> list[str]:
     """Manifests whose dependencies were not checked because no exact versions are known."""
     out = []
     pip_dirs = {posixpath.dirname(p) for p in analysed}
@@ -162,10 +193,24 @@ def _not_analysed(source_root: Path, paths: list[str], analysed: list[str]) -> l
             data = _read_toml(source_root / path)  # often only holds tool settings
             if data is not None and not declared_dependencies(data):
                 continue
+        if name == "package.json":
+            data = _read_json(source_root / path)
+            if data is not None and not any(
+                data.get(k)
+                for k in ("dependencies", "devDependencies", "optionalDependencies", "workspaces")
+            ):
+                continue
+        if name == "Cargo.toml":
+            data = _read_toml(source_root / path)
+            if data is not None and (
+                _cargo_covered(data, path, graphs)
+                or not (declared_kinds(data, {}) or "workspace" in data)
+            ):
+                continue
         if name in ("pyproject.toml", "Pipfile", "setup.py", "setup.cfg"):
             if posixpath.dirname(path) in pip_dirs:
                 continue
-        elif name != "package.json" and not name.endswith(".txt"):
+        elif name not in ("package.json", "Cargo.toml") and not name.endswith(".txt"):
             continue
         out.append(path)
     return out
@@ -180,6 +225,12 @@ def analyse_dependencies(
     # Real lockfiles first: a requirements file may only repeat one.
     lockfiles += [m for m in python_files if m.kind == "lockfile"]
     lockfiles += [m for m in python_files if m.tool == "pip"]
+    cargo_files = [m for m in manifests if m.ecosystem == "cargo"]
+    lockfiles += [m for m in cargo_files if m.kind == "lockfile"]
+    cargo_tomls = [m.path for m in cargo_files if m.kind == "manifest"]
+    # go.mod holds the selected versions; go.sum only holds checksums.
+    go_mods = [m for m in manifests if m.ecosystem == "go" and m.kind == "manifest"]
+    lockfiles += go_mods
     package_jsons = [m.path for m in npm_files if m.kind == "manifest"]
     # npm prefers npm-shrinkwrap.json over package-lock.json in the same directory.
     shrinkwrap_dirs = {
@@ -202,7 +253,7 @@ def analyse_dependencies(
             )
             continue
         try:
-            graph = _parse_one(source_root, lockfile, package_jsons)
+            graph = _parse_one(source_root, lockfile, package_jsons, cargo_tomls)
         except LockfileError as exc:
             status = "unsupported" if exc.unsupported else "error"
             complete = complete and exc.unsupported
@@ -254,6 +305,9 @@ def analyse_dependencies(
         )
         for note in graph.notes[:_MAX_NOTES]:
             _event(db, scan, "dependencies", note, level="warn", lockfile=lockfile.path)
+        if graph.incomplete:
+            report[-1]["message"] = graph.incomplete
+            _event(db, scan, "dependencies", graph.incomplete, level="warn", lockfile=lockfile.path)
         if graph.unpinned:
             _event(
                 db,
@@ -333,14 +387,15 @@ def analyse_dependencies(
     registry = [n for n in sg.nodes.values() if not n.is_local]
     analysed = [r["path"] for r in report if r["status"] in ("parsed", "ignored")]
     unlocked = (scan.summary or {}).get("manifests_without_lockfile", [])
-    without_lock = _not_analysed(source_root, unlocked, analysed)
-    python_manifests = {m.path for m in python_files}
+    without_lock = _not_analysed(source_root, unlocked, analysed, graphs)
+    rechecked = {m.path for m in (*python_files, *cargo_files, *go_mods)}
     unpinned = sum(len(g.unpinned) for g in graphs)
     scan.summary = {
         **(scan.summary or {}),
-        # Pinned requirements files turned out to be analysable without a lockfile.
+        # Pinned requirements files, go.mod and members of a Cargo workspace turned out to
+        # be analysable without a lockfile beside them.
         "manifests_without_lockfile": [
-            m for m in unlocked if m in without_lock or m not in python_manifests
+            m for m in unlocked if m in without_lock or m not in rechecked
         ],
         "dependencies": {
             "total": len(registry),
@@ -378,7 +433,9 @@ def analyse_dependencies(
         ids=ids,
         tools={g.lockfile: g.tool for g in graphs},
         complete=complete,
-        has_unchecked=bool(unpinned) or any(r["status"] == "unsupported" for r in report),
+        has_unchecked=bool(unpinned or without_lock)
+        or any(g.incomplete for g in graphs)
+        or any(r["status"] == "unsupported" for r in report),
         lockfiles=report,
     )
 
@@ -505,12 +562,31 @@ def analyse_vulnerabilities(db: Session, scan: Scan, deps: DependencyResult) -> 
     vulnerable: set[uuid.UUID] = set()
     missing: set[str] = set()
     withdrawn = 0
+    notices: list[dict[str, str | None]] = []  # e.g. "unmaintained"; not vulnerabilities
     for key, vulns in hits.items():
         node = packages[key]
         dep_id = deps.ids.get(node.ident)
         if dep_id is None:
             continue
         paths = None
+        ecosystem = OSV_ECOSYSTEMS[node.ecosystem]
+        informational = {}
+        for vuln in vulns:
+            record = records.get(vuln["id"])
+            if record is None or record.withdrawn is not None:
+                continue
+            if kind := advisories.notice_kind(record.raw, ecosystem, node.name):
+                informational[record.id] = kind
+                notices.append(
+                    {
+                        "id": record.id,
+                        "kind": kind,
+                        "package": node.name,
+                        "version": node.version,
+                        "summary": record.summary,
+                    }
+                )
+        vulns = [v for v in vulns if v["id"] not in informational]
         merged = advisories.merge_duplicates(
             {
                 v["id"]: records[v["id"]].aliases
@@ -531,9 +607,7 @@ def analyse_vulnerabilities(db: Session, scan: Scan, deps: DependencyResult) -> 
                 continue
             if paths is None:
                 paths = sg.path_info(node.ident)
-            check = advisories.match(
-                advisory.raw, OSV_ECOSYSTEMS[node.ecosystem], node.name, node.version
-            )
+            check = advisories.match(advisory.raw, ecosystem, node.name, node.version)
             tool = deps.tools.get(min(node.sources), "npm") if node.sources else "npm"
             label = {i: sg.nodes[i].label for p in paths.paths for i in p}
             db.add(
@@ -593,6 +667,7 @@ def analyse_vulnerabilities(db: Session, scan: Scan, deps: DependencyResult) -> 
             "vulnerable_packages": len(vulnerable),
             "malicious": malicious,
             "withdrawn_skipped": withdrawn,
+            "notices": sorted(notices, key=lambda n: (n["package"] or "", n["id"] or ""))[:200],
             "advisories_missing": sorted(missing)[:50],
         },
     }

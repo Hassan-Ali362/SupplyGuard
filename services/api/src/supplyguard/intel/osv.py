@@ -17,7 +17,7 @@ from supplyguard.config import get_settings
 from supplyguard.logging import log
 
 # Ecosystem ids used by SupplyGuard → OSV ecosystem names.
-OSV_ECOSYSTEMS = {"npm": "npm", "pypi": "PyPI"}
+OSV_ECOSYSTEMS = {"npm": "npm", "pypi": "PyPI", "go": "Go", "cargo": "crates.io"}
 
 _BATCH_SIZE = 1000  # querybatch maximum
 _MAX_RESPONSE_BYTES = 32 * 1024 * 1024

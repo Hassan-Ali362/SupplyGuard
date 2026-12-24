@@ -115,18 +115,35 @@ class PackageMatch:
     ranges: list[str]
 
 
+# Databases whose records OSV.dev also publishes as a GitHub advisory for the same flaw.
+_COPIES = ("PYSEC-", "GO-", "RUSTSEC-")
+
+
+def notice_kind(record: dict[str, Any], ecosystem: str, name: str) -> str | None:
+    """RustSec also publishes notices that are not vulnerabilities, such as "this crate is
+    unmaintained". "unsound" is not one of them: it describes a memory-safety flaw."""
+    for entry in record.get("affected") or []:
+        pkg = (entry or {}).get("package") or {}
+        if pkg.get("ecosystem") == ecosystem and pkg.get("name") == name:
+            kind = (entry.get("database_specific") or {}).get("informational")
+            if kind in ("unmaintained", "notice"):
+                return kind
+    return None
+
+
 def merge_duplicates(records: dict[str, list[str]]) -> dict[str, list[str]]:
     """Given {advisory id: aliases} for one package, return {id to report: merged ids}.
 
-    OSV.dev publishes most Python advisories twice: as a GHSA record and as a PYSEC copy
-    that usually has no severity. The copy is folded into the record it is an alias of."""
-    kept = {i: [] for i in records if not i.startswith("PYSEC-")}
+    OSV.dev publishes most Python, Go and Rust advisories twice: as a GHSA record and as a
+    PYSEC, GO or RUSTSEC one that usually has no severity. The latter is folded into the
+    record it is an alias of."""
+    kept = {i: [] for i in records if not i.startswith(_COPIES)}
     for vuln_id, aliases in records.items():
         if vuln_id in kept:
             continue
         ids = {vuln_id, *aliases}
         twin = next((k for k in sorted(kept) if ids & {k, *records[k]}), None)
-        if twin is None or twin.startswith("PYSEC-"):
+        if twin is None or twin.startswith(_COPIES):
             kept[vuln_id] = []
         else:
             kept[twin].append(vuln_id)
@@ -168,6 +185,8 @@ _FILES = {
     "pdm": ("pyproject.toml", "run `pdm lock`"),
     "pipenv": ("the Pipfile", "run `pipenv lock`"),
     "pip": ("the requirements file", "reinstall"),
+    "go": ("go.mod", "run `go mod tidy`"),
+    "cargo": ("Cargo.toml", "run `cargo update`"),
 }
 
 
@@ -182,6 +201,8 @@ def _override(tool: str, name: str, fixed: str) -> str | None:
         "pdm": f'set {name} = ">={fixed}" in [tool.pdm.resolution.overrides]',
         "pipenv": f'add {name} = ">={fixed}" to the Pipfile',
         "pip": f"pin {name}=={fixed} in the requirements file",
+        "go": f"run `go get {name}@{fixed}` and `go mod tidy`",
+        "cargo": f"run `cargo update -p {name} --precise {fixed}`, if the version ranges allow it",
     }.get(tool)
 
 
@@ -196,6 +217,8 @@ def remediation(
     tool: str,
 ) -> dict[str, Any]:
     """Deterministic guidance. Never claims exploitability; never applied automatically."""
+    if tool == "go":  # advisories write 1.2.3 where Go itself needs v1.2.3
+        fixed = [f if f.startswith("v") else f"v{f}" for f in fixed]
     notes = [
         "Presence of this package in the dependency tree does not show that the vulnerable "
         "code is reachable or exploitable in this project."

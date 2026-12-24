@@ -46,13 +46,14 @@ class Edge:
 @dataclass
 class LockGraph:
     lockfile: str  # path relative to the source root
-    tool: str  # npm | pnpm | yarn | poetry | uv | pdm | pipenv | pip
+    tool: str  # npm | pnpm | yarn | poetry | uv | pdm | pipenv | pip | cargo | go
     ecosystem: str = "npm"
     packages: dict[str, Package] = field(default_factory=dict)
     edges: list[Edge] = field(default_factory=list)
     unresolved: list[str] = field(default_factory=list)  # "parent -> name@spec"
     notes: list[str] = field(default_factory=list)
     unpinned: list[str] = field(default_factory=list)  # requirements without a version
+    incomplete: str | None = None  # why the file cannot list every package, if it cannot
 
     def add(self, pkg: Package) -> Package:
         return self.packages.setdefault(pkg.key, pkg)

@@ -45,7 +45,7 @@ export default function FindingsPage() {
             empty={
               overview.data && overview.data.findings.scans_considered === 0
                 ? "No finished scans yet. Add a repository to scan it."
-                : "No findings match. This covers analysed ecosystems only (npm and Python)."
+                : "No findings match. This covers analysed ecosystems only (npm, Python, Go and Rust)."
             }
           />
           <Pager

@@ -320,7 +320,7 @@ function Ecosystems({ scan }: { scan: ScanDetail }) {
   return (
     <Section
       title="Ecosystems"
-      description="Ecosystems marked “Analysed” have their lockfiles (and, for Python, pinned requirements files) checked for known advisories; the rest are detected only."
+      description="Ecosystems marked “Analysed” have their lockfiles (pinned requirements files for Python, go.mod for Go) checked for known advisories; the rest are detected only."
     >
       <Panel>
         {ecosystems.length === 0 ? (
@@ -594,6 +594,7 @@ function Analysis({ scan }: { scan: ScanDetail }) {
         ))}
       </div>
       <Lockfiles scan={scan} />
+      <Notices scan={scan} />
       <Tabs defaultValue="findings">
         <TabsList>
           <TabsTrigger value="findings">Findings</TabsTrigger>
@@ -621,6 +622,33 @@ const LOCK_STATUS: Record<string, string> = {
   ignored: "text-muted-foreground",
 };
 
+/** RustSec notices such as "unmaintained": worth knowing, but not vulnerabilities. */
+function Notices({ scan }: { scan: ScanDetail }) {
+  const notices = scan.summary.vulnerabilities?.notices ?? [];
+  if (!notices.length) return null;
+  return (
+    <details className="rounded-lg border bg-surface px-4 py-3 text-sm">
+      <summary className="cursor-pointer">
+        {notices.length} maintenance {notices.length === 1 ? "notice" : "notices"}
+        <span className="text-muted-foreground"> · not vulnerabilities, not part of the score</span>
+      </summary>
+      <ul className="mt-2 space-y-1 text-xs">
+        {notices.map((n) => (
+          <li key={`${n.id}-${n.version}`} className="flex flex-wrap gap-x-3">
+            <span className="font-mono">
+              {n.package}@{n.version}
+            </span>
+            <span>{n.kind}</span>
+            <span className="min-w-0 text-muted-foreground">
+              {n.summary} ({n.id})
+            </span>
+          </li>
+        ))}
+      </ul>
+    </details>
+  );
+}
+
 function Lockfiles({ scan }: { scan: ScanDetail }) {
   const lockfiles = scan.summary.dependencies?.lockfiles ?? [];
   if (!lockfiles.length) {
@@ -643,6 +671,7 @@ function Lockfiles({ scan }: { scan: ScanDetail }) {
                 {l.packages?.toLocaleString()} packages
                 {l.unresolved ? ` · ${l.unresolved} missing from lockfile` : ""}
                 {l.unpinned ? ` · ${l.unpinned} without an exact version, not checked` : ""}
+                {l.message ? " · some modules not listed, not checked" : ""}
               </span>
             ) : (
               <span className="text-muted-foreground">{l.message}</span>

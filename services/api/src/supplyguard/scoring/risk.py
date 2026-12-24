@@ -42,7 +42,7 @@ NOT_COVERED = [
     "Source code weaknesses (SAST)",
     "License compliance",
     "Container images",
-    "Ecosystems other than npm and Python",
+    "Ecosystems other than npm, Python, Go and Rust",
 ]
 
 
