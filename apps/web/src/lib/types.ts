@@ -34,6 +34,64 @@ export interface ScanBrief {
   started_at: string | null;
   finished_at: string | null;
   vulnerability_summary: VulnerabilitySummary | null;
+  risk_score: number | null;
+  risk_rating: RiskRating | null;
+}
+
+export type RiskRating = "none" | "low" | "moderate" | "high" | "critical" | "unknown";
+
+export interface RiskAssessment {
+  model: string;
+  score: number | null;
+  rating: RiskRating;
+  coverage: "complete" | "lower_bound" | "unavailable" | "not_enough_data";
+  raw_points: number;
+  floors_applied: { rule: string; minimum: number }[];
+  contributions: {
+    package: string;
+    points: number;
+    base_points: number;
+    exposure: string;
+    advisories: number;
+    distinct_vulnerabilities?: number;
+    worst: Severity | "malicious";
+    is_direct: boolean;
+  }[];
+  contributing_packages: number;
+  analysed_packages: number;
+  not_covered: string[];
+  parameters: {
+    severity_points: Record<Severity, number>;
+    malicious_points: number;
+    dev_only_factor: number;
+    extra_advisory_factor: number;
+    scale: number;
+    malicious_floor: number;
+    critical_floor: number;
+  };
+}
+
+export interface GraphNode {
+  id: string;
+  name: string;
+  version: string;
+  kind: "root" | "package";
+  is_direct: boolean;
+  is_local: boolean;
+  dev_only: boolean;
+  layer: number;
+  reachable: boolean;
+  findings: number;
+  worst: Severity | "malicious" | null;
+  advisories: string[];
+}
+
+export interface AttackGraph {
+  nodes: GraphNode[];
+  edges: { source: string; target: string; kind: string }[];
+  vulnerable_total: number;
+  vulnerable_shown: number;
+  truncated: boolean;
 }
 
 export interface VulnerabilitySummary {
@@ -116,6 +174,7 @@ export interface ScanSummary {
   manifests_truncated?: boolean;
   dependencies?: DependencySummary;
   vulnerabilities?: VulnerabilitySummary;
+  risk?: RiskAssessment;
 }
 
 export interface ScanDetail extends ScanBrief {
@@ -150,6 +209,14 @@ export interface Overview {
     scans_considered: number;
     partial_scans: number;
   };
+  risk: {
+    scan_id: string;
+    repository_id: string;
+    repository_name: string;
+    score: number | null;
+    rating: RiskRating;
+    coverage: RiskAssessment["coverage"] | "not_run";
+  }[];
 }
 
 export interface Remediation {

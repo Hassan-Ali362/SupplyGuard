@@ -4,7 +4,7 @@ A software supply chain security analyzer. It ingests a repository (ZIP upload o
 GitHub URL), takes an immutable snapshot of it, and analyses what the software is built
 from and what that exposes it to.
 
-> **Status: phases 0–2.** Ingestion, scan orchestration, authentication and tenant
+> **Status: phases 0–3.** Ingestion, scan orchestration, authentication and tenant
 > isolation, and **npm-family dependency analysis against OSV.dev** work end to end.
 > Other ecosystems are detected but not yet analysed, and the UI says so. No finding is
 > ever shown that a real advisory source did not produce. See [Roadmap](#roadmap).
@@ -16,8 +16,10 @@ from and what that exposes it to.
 | Accounts & workspaces | Email/password (argon2id), server-side sessions, personal organization per user, roles (owner/admin/member/viewer), every query scoped to the organization. |
 | ZIP upload | Streamed with size caps, validated before any scan runs, then extracted defensively (path traversal, symlinks, ZIP bombs, duplicates, encryption). Up to 200 MB. |
 | Public GitHub import | `https://github.com/owner/repo[/tree/<ref>]`, pinned to an exact commit. Fixed-host allowlist, no user-supplied URL is ever fetched. |
-| Scan jobs | Celery worker; real stage events (fetch → extract → detect → dependencies → vulnerabilities) drive the progress UI. Atomic claim, worker-loss detection, re-queue on worker start. |
+| Scan jobs | Celery worker; real stage events (fetch → extract → detect → dependencies → vulnerabilities → score) drive the progress UI. Atomic claim, worker-loss detection, re-queue on worker start. |
 | npm dependency graph | `package-lock.json` / `npm-shrinkwrap.json` v1–v3 (Node-style nested resolution, workspaces, aliases), `pnpm-lock.yaml` v6 and v9 (workspaces, peer variants), `yarn.lock` Yarn Classic v1 (workspaces). Direct vs transitive, dev-only, depth, every path to each package (capped). Yarn Berry and `bun.lock` are reported as not yet supported. A `package.json` without a lockfile is reported, not guessed. |
+| Risk score | Deterministic 0–100 dependency risk score with a stored, line-by-line explanation, documented in [docs/risk-score.md](docs/risk-score.md). Unknown coverage gives "unknown" or a lower bound, never a reassuring 0. |
+| Attack graph | Interactive React Flow graph of every path from the project to each vulnerable package. It is laid out by dependency depth (very large graphs are cut to shortest paths, and say so), can include or hide dev-only packages, and lists each package's advisories. |
 | Vulnerabilities & malicious packages | Every registry package checked against OSV.dev (GHSA, OpenSSF malicious packages and more). Severity comes from the advisory's own rating, else its CVSS v3 vector, else "unknown". Fixed versions, affected ranges, dependency paths and deterministic remediation text per finding. If OSV.dev is unreachable the scan is marked **partial**, never clean. |
 | Detection | Manifests, lockfiles and container files for npm/pnpm/Yarn/Bun, Python (pip/Poetry/uv/Pipenv/PDM), Maven/Gradle, NuGet, Go, Cargo, Composer, Bundler, Docker/Compose; language breakdown; manifests lacking a lockfile are flagged. Detection is **not** analysis. |
 | History | Every scan is kept; re-scan a GitHub repo (fresh fetch) or a ZIP repo (stored archive, or upload a new version). |
@@ -81,8 +83,8 @@ docs/                architecture and security notes
 | 0 | Skeleton, Compose, migrations, CI | ✅ |
 | 1 | Auth, orgs, secure ZIP + GitHub ingestion, scan jobs, manifest detection | ✅ |
 | 2 | npm lockfile parsing → dependency graph → OSV.dev vulnerabilities with paths | ✅ |
-| 3 | Deterministic, explainable risk score; React Flow attack graph | next |
-| 4 | Isolated scanner image: Gitleaks, Semgrep, Syft (SBOM), licenses; more ecosystems | |
+| 3 | Deterministic, explainable risk score; React Flow attack graph | ✅ |
+| 4 | Isolated scanner image: Gitleaks, Semgrep, Syft (SBOM), licenses; more ecosystems | next |
 | 5 | What-If simulation (remove / upgrade / replace / parent update / resolve criticals), remediation patches | |
 | 6 | Malicious-package intelligence | |
 | 7 | AI Security Analyst (provider-independent; Groq adapter first) | |

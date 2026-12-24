@@ -6,7 +6,7 @@ from fastapi.responses import JSONResponse
 from sqlalchemy import text
 
 from supplyguard.api.errors import install_error_handlers
-from supplyguard.api.routes import auth, findings, orgs, repositories, scans
+from supplyguard.api.routes import auth, findings, graph, orgs, repositories, scans
 from supplyguard.config import get_settings
 from supplyguard.db import get_engine
 from supplyguard.logging import configure_logging, log
@@ -58,7 +58,14 @@ def create_app() -> FastAPI:
     )
     app.add_middleware(SecurityHeadersMiddleware)
 
-    for router in (auth.router, orgs.router, repositories.router, scans.router, findings.router):
+    for router in (
+        auth.router,
+        orgs.router,
+        repositories.router,
+        scans.router,
+        findings.router,
+        graph.router,
+    ):
         app.include_router(router, prefix="/api/v1")
 
     @app.get("/healthz", include_in_schema=False)

@@ -97,6 +97,8 @@ class ScanBrief(ORM):
     finished_at: datetime | None
     # Severity counts and coverage of the vulnerability stage, when it has run.
     vulnerability_summary: dict[str, Any] | None = None
+    risk_score: int | None = None
+    risk_rating: str | None = None
 
 
 class RepositoryOut(ORM):
@@ -171,6 +173,7 @@ class OverviewOut(BaseModel):
     ecosystems_detected: list[str]
     recent_scans: list[dict[str, Any]]
     findings: FindingTotals
+    risk: list[dict[str, Any]]  # latest finished scan per repository, highest score first
 
 
 # -- Dependencies and findings ---------------------------------------------------------

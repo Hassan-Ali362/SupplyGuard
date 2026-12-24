@@ -4,7 +4,7 @@ from sqlalchemy.dialects.postgresql import distinct_on
 
 from supplyguard import ecosystems
 from supplyguard.api.deps import DB, Viewer
-from supplyguard.api.routes.findings import FINISHED, finding_totals
+from supplyguard.api.routes.findings import FINISHED, finding_totals, latest_finished_scans
 from supplyguard.api.schemas import OverviewOut
 from supplyguard.models import Repository, Scan, ScanManifest
 
@@ -58,7 +58,29 @@ def overview(membership: Viewer, db: DB) -> OverviewOut:
         .limit(8)
     ).all()
 
+    latest = latest_finished_scans(org_id).subquery()
+    risk_rows = db.execute(
+        select(Scan.id, Scan.risk_score, Scan.summary["risk"], Repository.id, Repository.name)
+        .join(Repository, Repository.id == Scan.repository_id)
+        .where(Scan.id.in_(select(latest.c.id)))
+    ).all()
+    risk = sorted(
+        (
+            {
+                "scan_id": str(scan_id),
+                "repository_id": str(repo_id),
+                "repository_name": name,
+                "score": score,
+                "rating": (detail or {}).get("rating", "unknown"),
+                "coverage": (detail or {}).get("coverage", "not_run"),
+            }
+            for scan_id, score, detail, repo_id, name in risk_rows
+        ),
+        key=lambda r: (-(r["score"] if r["score"] is not None else -1), r["repository_name"]),
+    )
+
     return OverviewOut(
+        risk=risk,
         repositories=repo_count,
         scans_total=sum(by_status.values()),
         scans_by_status={str(k): v for k, v in by_status.items()},

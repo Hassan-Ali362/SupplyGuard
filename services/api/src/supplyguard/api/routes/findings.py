@@ -180,11 +180,14 @@ def scan_findings(
     kind: Literal["vulnerability", "malicious"] | None = None,
     q: str | None = Query(None, max_length=100),
     include_dev: bool = True,
+    dependency_id: uuid.UUID | None = None,
     limit: int = Query(100, ge=1, le=500),
     offset: int = Query(0, ge=0),
 ) -> FindingPage:
     scan = _scan_or_404(db, membership.organization_id, scan_id)
     query = _filtered(_base().where(Finding.scan_id == scan.id), severity, kind, q, include_dev)
+    if dependency_id:
+        query = query.where(Finding.dependency_id == dependency_id)
     rows = db.scalars(query.order_by(*_ORDER).limit(limit).offset(offset)).all()
     return FindingPage(
         items=[FindingOut(**_finding_out(f)) for f in rows],

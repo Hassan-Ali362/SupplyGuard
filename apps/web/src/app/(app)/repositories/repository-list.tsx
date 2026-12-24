@@ -6,6 +6,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 
 import { EmptyState, ErrorState, PageHeader, Panel } from "@/components/page";
 import { ScanStatusBadge } from "@/components/scan-status";
+import { RiskScore } from "@/components/risk";
 import { SeverityCounts } from "@/components/severity";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -97,6 +98,7 @@ export function RepositoryList() {
                 <TableHead>Source</TableHead>
                 <TableHead>Latest scan</TableHead>
                 <TableHead>Known advisories</TableHead>
+                <TableHead>Risk</TableHead>
                 <TableHead className="pr-4 text-right">Last scanned</TableHead>
               </TableRow>
             </TableHeader>
@@ -127,6 +129,16 @@ export function RepositoryList() {
                   </TableCell>
                   <TableCell>
                     <AdvisoryCell repo={repo} />
+                  </TableCell>
+                  <TableCell>
+                    {repo.latest_scan?.risk_rating ? (
+                      <RiskScore
+                        score={repo.latest_scan.risk_score}
+                        rating={repo.latest_scan.risk_rating}
+                      />
+                    ) : (
+                      <span className="text-xs text-muted-foreground">—</span>
+                    )}
                   </TableCell>
                   <TableCell className="pr-4 text-right text-xs text-muted-foreground">
                     {timeAgo(repo.latest_scan?.created_at)}

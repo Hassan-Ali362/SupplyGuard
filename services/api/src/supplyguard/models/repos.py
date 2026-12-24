@@ -105,10 +105,17 @@ class Scan(UUIDPk, CreatedAt, Base):
     file_count: Mapped[int | None] = mapped_column(Integer)
     extracted_bytes: Mapped[int | None] = mapped_column(BigInteger)
     summary: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, default=dict)
+    # Deterministic dependency risk score (scoring.risk); null when there is not enough
+    # data. The full explanation is in summary["risk"].
+    risk_score: Mapped[int | None] = mapped_column(Integer)
 
     @property
     def vulnerability_summary(self) -> dict[str, Any] | None:
         return (self.summary or {}).get("vulnerabilities")
+
+    @property
+    def risk_rating(self) -> str | None:
+        return ((self.summary or {}).get("risk") or {}).get("rating")
 
     error_code: Mapped[str | None] = mapped_column(String(64))
     error_message: Mapped[str | None] = mapped_column(Text)

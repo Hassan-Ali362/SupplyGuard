@@ -5,6 +5,7 @@ import Link from "next/link";
 
 import { EmptyState, ErrorState, PageHeader, Panel, Section } from "@/components/page";
 import { ScanStatusBadge } from "@/components/scan-status";
+import { RiskScore } from "@/components/risk";
 import { SeverityDot } from "@/components/severity";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -116,6 +117,29 @@ export default function OverviewPage() {
             </Panel>
           </Section>
 
+          <div className="space-y-8">
+          <Section title="Highest risk" description="Latest finished scan of each repository.">
+            <Panel className="divide-y">
+              {!data ? (
+                <div className="px-4 py-3">
+                  <Skeleton className="h-4 w-2/3" />
+                </div>
+              ) : data.risk.length === 0 ? (
+                <p className="px-4 py-3 text-sm text-muted-foreground">No finished scans yet.</p>
+              ) : (
+                data.risk.slice(0, 6).map((r) => (
+                  <Link
+                    key={r.scan_id}
+                    href={`/scans/${r.scan_id}`}
+                    className="flex items-center justify-between gap-3 px-4 py-2.5 text-sm transition-colors hover:bg-surface-raised"
+                  >
+                    <span className="min-w-0 truncate">{r.repository_name}</span>
+                    <RiskScore score={r.score} rating={r.rating} coverage={r.coverage} />
+                  </Link>
+                ))
+              )}
+            </Panel>
+          </Section>
           <Section
             title="Ecosystem coverage"
             description="Detected in the latest scan of each repository."
@@ -150,6 +174,7 @@ export default function OverviewPage() {
               detected and recorded, but not yet checked for vulnerabilities.
             </p>
           </Section>
+          </div>
         </div>
       )}
     </div>

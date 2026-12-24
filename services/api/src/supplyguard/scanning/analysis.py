@@ -28,6 +28,8 @@ from supplyguard.intel import advisories
 from supplyguard.intel.osv import OsvClient, OsvUnavailable
 from supplyguard.logging import log
 from supplyguard.models import Advisory, Dependency, DependencyEdge, Finding, Scan, ScanEvent
+from supplyguard.scoring import risk
+from supplyguard.scoring.risk import MODEL
 from supplyguard.security.ratelimit import get_redis
 
 _MAX_PACKAGE_JSON_BYTES = 5 * 1024 * 1024
@@ -266,6 +268,55 @@ def analyse_dependencies(
         tools={g.lockfile: g.tool for g in graphs},
         complete=complete,
         lockfiles=report,
+    )
+
+
+def score_scan(db: Session, scan: Scan, deps: DependencyResult) -> None:
+    rows = db.execute(
+        select(
+            Dependency.name,
+            Dependency.version,
+            Dependency.dev_only,
+            Dependency.is_direct,
+            Finding.advisory_id,
+            Finding.severity,
+            Finding.kind,
+            Advisory.aliases,
+        )
+        .join(Dependency, Dependency.id == Finding.dependency_id)
+        .join(Advisory, Advisory.id == Finding.advisory_id)
+        .where(Finding.scan_id == scan.id)
+    ).all()
+    facts = [
+        risk.FindingFact(
+            package=f"{name}@{version}",
+            advisory_id=advisory_id,
+            severity=severity,
+            malicious=kind == "malicious",
+            dev_only=dev_only,
+            is_direct=is_direct,
+            aliases=tuple(aliases or ()),
+        )
+        for name, version, dev_only, is_direct, advisory_id, severity, kind, aliases in rows
+    ]
+    summary = scan.summary or {}
+    result = risk.compute(
+        facts,
+        analysed_packages=sum(1 for n in deps.graph.nodes.values() if not n.is_local),
+        dependencies_complete=deps.complete,
+        vulnerabilities_status=(summary.get("vulnerabilities") or {}).get("status"),
+    )
+    scan.risk_score = result["score"]
+    scan.summary = {**summary, "risk": result}
+    _event(
+        db,
+        scan,
+        "score",
+        f"Risk score {result['score']} ({result['rating']}, {MODEL})"
+        if result["score"] is not None
+        else f"No risk score: {result['coverage'].replace('_', ' ')}",
+        score=result["score"],
+        coverage=result["coverage"],
     )
 
 

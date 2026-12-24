@@ -12,6 +12,8 @@ import {
   PAGE_SIZE,
   filterParams,
 } from "@/components/findings-table";
+import { AttackGraphView } from "@/components/attack-graph";
+import { RiskPanel } from "@/components/risk";
 import { SeverityBadge, SeverityCounts, coverageText } from "@/components/severity";
 import { Input } from "@/components/ui/input";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -46,6 +48,7 @@ const STAGES = [
   { id: "detect", label: "Detect", detail: "Find manifests and languages" },
   { id: "dependencies", label: "Dependencies", detail: "Parse lockfiles into a graph" },
   { id: "vulnerabilities", label: "Advisories", detail: "Match against OSV.dev" },
+  { id: "score", label: "Score", detail: "Deterministic risk score" },
 ] as const;
 
 const finished = (status: string) => status === "completed" || status === "partial";
@@ -138,6 +141,12 @@ export function ScanView({ scanId }: { scanId: string }) {
 
       {data.status === "partial" ? <PartialNotice scan={data} /> : null}
 
+      {finished(data.status) && data.summary.dependencies ? (
+        <Section title="Risk score" description="Dependency risk from known advisories, by fixed and documented rules.">
+          <RiskPanel risk={data.summary.risk} />
+        </Section>
+      ) : null}
+
       {finished(data.status) ? <Analysis scan={data} /> : null}
 
       {finished(data.status) ? (
@@ -158,7 +167,7 @@ export function ScanView({ scanId }: { scanId: string }) {
 function StageTrack({ scan }: { scan: ScanDetail }) {
   const states = stageStates(scan);
   return (
-    <ol className="grid grid-cols-2 gap-px overflow-hidden rounded-lg border bg-border md:grid-cols-5">
+    <ol className="grid grid-cols-2 gap-px overflow-hidden rounded-lg border bg-border md:grid-cols-3 xl:grid-cols-6">
       {STAGES.map(({ id, label, detail }, i) => {
         const { state, ms } = states[id];
         return (
@@ -566,8 +575,12 @@ function Analysis({ scan }: { scan: ScanDetail }) {
       <Tabs defaultValue="findings">
         <TabsList>
           <TabsTrigger value="findings">Findings</TabsTrigger>
+          <TabsTrigger value="graph">Attack graph</TabsTrigger>
           <TabsTrigger value="dependencies">Dependencies</TabsTrigger>
         </TabsList>
+        <TabsContent value="graph">
+          <AttackGraphView scanId={scan.id} />
+        </TabsContent>
         <TabsContent value="findings">
           <ScanFindings scan={scan} />
         </TabsContent>

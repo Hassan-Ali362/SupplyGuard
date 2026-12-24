@@ -5,6 +5,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ApiError, api } from "@/lib/api";
 import { useOrgStore } from "@/lib/org-store";
 import type {
+  AttackGraph,
   DependencyPage,
   Ecosystem,
   FindingDetail,
@@ -67,6 +68,15 @@ export function useOrgFindings(org: string | null, query: string) {
     queryKey: keys.findings(org ?? "", query),
     queryFn: () => api<FindingPage>(`/orgs/${org}/findings${query}`),
     enabled: !!org,
+    placeholderData: (prev) => prev,
+  });
+}
+
+export function useAttackGraph(org: string | null, scanId: string, includeDev: boolean, enabled = true) {
+  return useQuery({
+    queryKey: ["org", org ?? "", "scan", scanId, "graph", includeDev] as const,
+    queryFn: () => api<AttackGraph>(`/orgs/${org}/scans/${scanId}/graph${qs({ include_dev: includeDev })}`),
+    enabled: !!org && enabled,
     placeholderData: (prev) => prev,
   });
 }

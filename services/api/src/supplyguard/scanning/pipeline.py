@@ -26,10 +26,14 @@ from supplyguard.ingestion.manifests import DetectedManifest, detect
 from supplyguard.ingestion.zip_safety import Limits, extract_zip
 from supplyguard.logging import log
 from supplyguard.models import Scan, ScanEvent, ScanManifest, ScanStatus, SourceType
-from supplyguard.scanning.analysis import analyse_dependencies, analyse_vulnerabilities
+from supplyguard.scanning.analysis import (
+    analyse_dependencies,
+    analyse_vulnerabilities,
+    score_scan,
+)
 from supplyguard.storage import archive_key, get_storage
 
-STAGES = ("fetch", "extract", "detect", "dependencies", "vulnerabilities")
+STAGES = ("fetch", "extract", "detect", "dependencies", "vulnerabilities", "score")
 
 
 def _event(
@@ -125,6 +129,8 @@ def run_scan(scan_id: uuid.UUID) -> None:
                 deps = analyse_dependencies(db, scan, source_root, manifests)
             with _stage(db, scan, "vulnerabilities"):
                 advisories_complete = analyse_vulnerabilities(db, scan, deps)
+            with _stage(db, scan, "score"):
+                score_scan(db, scan, deps)
 
             # PARTIAL: the scan finished, but some analysis could not be done, so missing
             # findings must not be read as "no issues".
