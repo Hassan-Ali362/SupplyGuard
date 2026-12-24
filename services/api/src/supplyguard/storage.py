@@ -81,3 +81,7 @@ def get_storage() -> Storage:
 def archive_key(organization_id: str, sha256: str) -> str:
     """Archives are content-addressed per organisation, so rescans share one copy."""
     return f"archives/{organization_id}/{sha256}.zip"
+
+
+def sbom_key(organization_id: str, scan_id: str, fmt: str) -> str:
+    return f"sboms/{organization_id}/{scan_id}/{fmt}.json"

@@ -13,6 +13,7 @@ import {
   filterParams,
 } from "@/components/findings-table";
 import { AttackGraphView } from "@/components/attack-graph";
+import { SbomSection, SecretsSection } from "@/components/scanner-results";
 import { RiskPanel } from "@/components/risk";
 import { SeverityBadge, SeverityCounts, coverageText } from "@/components/severity";
 import { Input } from "@/components/ui/input";
@@ -46,6 +47,8 @@ const STAGES = [
   { id: "fetch", label: "Fetch", detail: "Obtain the source archive" },
   { id: "extract", label: "Extract", detail: "Unpack defensively" },
   { id: "detect", label: "Detect", detail: "Find manifests and languages" },
+  { id: "secrets", label: "Secrets", detail: "Search files with Gitleaks" },
+  { id: "sbom", label: "SBOM", detail: "List components with Syft" },
   { id: "dependencies", label: "Dependencies", detail: "Parse lockfiles into a graph" },
   { id: "vulnerabilities", label: "Advisories", detail: "Match against OSV.dev" },
   { id: "score", label: "Score", detail: "Deterministic risk score" },
@@ -148,6 +151,8 @@ export function ScanView({ scanId }: { scanId: string }) {
       ) : null}
 
       {finished(data.status) ? <Analysis scan={data} /> : null}
+      {finished(data.status) && data.summary.secrets ? <SecretsSection scan={data} /> : null}
+      {finished(data.status) && data.summary.sbom ? <SbomSection scan={data} /> : null}
 
       {finished(data.status) ? (
         <>
@@ -167,7 +172,7 @@ export function ScanView({ scanId }: { scanId: string }) {
 function StageTrack({ scan }: { scan: ScanDetail }) {
   const states = stageStates(scan);
   return (
-    <ol className="grid grid-cols-2 gap-px overflow-hidden rounded-lg border bg-border md:grid-cols-3 xl:grid-cols-6">
+    <ol className="grid grid-cols-2 gap-px overflow-hidden rounded-lg border bg-border md:grid-cols-4">
       {STAGES.map(({ id, label, detail }, i) => {
         const { state, ms } = states[id];
         return (
@@ -506,6 +511,16 @@ function PartialNotice({ scan }: { scan: ScanDetail }) {
     reasons.push("Some matching advisories could not be retrieved.");
   if (deps && !deps.complete)
     reasons.push("One or more lockfiles could not be parsed; their packages were not checked.");
+  const secrets = scan.summary.secrets;
+  const sbom = scan.summary.sbom;
+  if (secrets?.status === "failed" || secrets?.status === "unavailable")
+    reasons.push("The secret scanner did not produce results, so secrets were not checked.");
+  if (secrets?.status === "incomplete")
+    reasons.push("There were more possible secrets than the per-scan limit; only some are listed.");
+  if (sbom?.status === "failed" || sbom?.status === "unavailable")
+    reasons.push("The SBOM could not be generated.");
+  if (sbom?.status === "incomplete")
+    reasons.push("The SBOM has more components than can be listed here; the exported files are complete.");
   return (
     <Panel className="flex gap-3 border-sev-medium/30 px-4 py-3">
       <TriangleAlert className="mt-0.5 size-4 shrink-0 text-sev-medium" aria-hidden />

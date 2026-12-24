@@ -23,8 +23,9 @@ from supplyguard.ingestion.uploads import StoredArchive, store_zip_upload
 from supplyguard.logging import log
 from supplyguard.models import Membership, Repository, Scan, ScanEvent, ScanStatus, SourceType, User
 from supplyguard.scanning import dispatch
+from supplyguard.scanning.scanners import SBOM_FILES
 from supplyguard.security import ratelimit
-from supplyguard.storage import get_storage
+from supplyguard.storage import get_storage, sbom_key
 
 router = APIRouter(prefix="/orgs/{org_id}/repositories", tags=["repositories"])
 
@@ -293,6 +294,12 @@ def delete_repository(
             )
         )
     )
+    scan_ids = db.scalars(select(Scan.id).where(Scan.repository_id == repo.id)).all()
+    sbom_keys = [
+        sbom_key(str(repo.organization_id), str(scan_id), fmt)
+        for scan_id in scan_ids
+        for fmt in SBOM_FILES
+    ]
     audit(
         db,
         request,
@@ -307,6 +314,8 @@ def delete_repository(
     db.commit()
     # Archives are content-addressed and may be shared by other repositories' scans.
     storage = get_storage()
+    for key in sbom_keys:
+        storage.delete(key)
     for key in keys:
         if not db.scalar(select(func.count()).select_from(Scan).where(Scan.archive_key == key)):
             storage.delete(key)

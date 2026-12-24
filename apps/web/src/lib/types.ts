@@ -175,6 +175,67 @@ export interface ScanSummary {
   dependencies?: DependencySummary;
   vulnerabilities?: VulnerabilitySummary;
   risk?: RiskAssessment;
+  secrets?: ToolSummary & {
+    findings?: number;
+    stored?: number;
+    files?: number;
+    by_confidence?: Partial<Record<"specific" | "heuristic", number>>;
+    history_scanned?: boolean;
+  };
+  sbom?: ToolSummary & {
+    components?: number;
+    stored?: number;
+    by_type?: Record<string, number>;
+    by_license_category?: Partial<Record<LicenseCategory, number>>;
+  };
+}
+
+export type ToolStatus = "complete" | "incomplete" | "failed" | "unavailable" | "not_run";
+
+export interface ToolSummary {
+  status: ToolStatus;
+  reason?: string;
+  tool?: string;
+  version?: string;
+}
+
+export type LicenseCategory =
+  | "network_copyleft"
+  | "strong_copyleft"
+  | "weak_copyleft"
+  | "permissive"
+  | "unrecognised"
+  | "unknown";
+
+export interface SecretPage {
+  items: {
+    id: string;
+    rule_id: string;
+    description: string;
+    path: string;
+    start_line: number;
+    end_line: number;
+    entropy: number | null;
+    confidence: "specific" | "heuristic";
+  }[];
+  total: number;
+  status: ToolStatus;
+}
+
+export interface ComponentPage {
+  items: {
+    id: string;
+    name: string;
+    version: string | null;
+    kind: string;
+    package_type: string | null;
+    purl: string | null;
+    licenses: string[];
+    license_category: LicenseCategory;
+    locations: string[];
+  }[];
+  total: number;
+  status: ToolStatus;
 }
 
 export interface ScanDetail extends ScanBrief {

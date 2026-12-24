@@ -10,7 +10,10 @@
                                                   │
                                                   ▼
                        storage volume ◄──── worker (Celery) ──► GitHub (fixed hosts)
-                       (archives)           workspaces volume (disposable)
+                       (archives, SBOMs)    workspaces volume (disposable)
+                                                  │ job files (scanjobs volume)
+                                                  ▼
+                                            scanner (Gitleaks, Syft; no network)
 ```
 
 | Service | Role | Network exposure |
@@ -18,6 +21,7 @@
 | `web` | UI; `/api/*` route handler streams requests to the API | `127.0.0.1:3000` only |
 | `api` | HTTP API, auth, tenant scoping, upload intake | Compose network only |
 | `worker` | Runs scan pipelines | Compose network + outbound HTTPS (GitHub) |
+| `scanner` | Runs third-party tools over extracted source | None (`network_mode: none`) |
 | `migrate` | `alembic upgrade head`, then exits | — |
 | `postgres`, `redis` | State, queue, rate-limit counters | Compose network only |
 
@@ -42,13 +46,14 @@ instead, strips hop-by-hop headers, and reads the API address at runtime.
 3. **Claim (worker).** `UPDATE … WHERE status='queued'` — exactly one delivery runs a scan.
 4. **Stages.** `fetch` (GitHub download, or the stored archive) → `extract` (defensive
    extraction into a per-scan workspace) → `detect` (manifests, lockfiles, languages) →
+   `secrets` (Gitleaks) → `sbom` (Syft; documents stored under `sboms/<org>/<scan>/`) →
    `dependencies` (lockfiles parsed into one deduplicated graph per scan; nothing is
    installed or executed) → `vulnerabilities` (registry packages checked against OSV.dev;
    advisories cached globally, findings stored per scan).
    Each stage writes `started`/`completed` events with durations; failures write an
    `error` event and a user-safe message. The workspace is always deleted.
    A scan whose analysis could not fully run (advisory source unreachable, a supported
-   lockfile unparseable) ends as `partial`, so missing findings are never read as clean.
+   lockfile unparseable, the scanner down or a tool failing) ends as `partial`, so missing findings are never read as clean.
 5. **Recovery.** On worker start, queued scans are re-enqueued (messages may have been
    lost) and scans running longer than the hard time limit are marked `worker_lost`.
 
@@ -61,6 +66,8 @@ recorded events.
 users ─< memberships >─ organizations ─< repositories ─< scans ─< scan_events
   │                          │                              ├──< scan_manifests
   └─< user_sessions          └─< audit_logs                 ├──< dependencies ─< dependency_edges
+                                                            ├──< secret_findings
+                                                            ├──< sbom_components
                                                             └──< findings >── advisories (global)
 ```
 
@@ -85,4 +92,5 @@ users ─< memberships >─ organizations ─< repositories ─< scans ─< scan
 | 404 (not 403) for other organizations' resources | IDs cannot be probed across tenants. |
 | One backend image, three roles | Shared models and settings; no drift between API and worker. |
 | OSV.dev as the primary vulnerability source (phase 2) | Aggregates GHSA and ecosystem databases, and the OpenSSF malicious-packages feed. |
+| Scanner jobs are files on a shared volume | The scanner needs no network, queue credentials or Docker socket. A heartbeat file tells the worker whether it is running. |
 | Risk score computed by versioned, deterministic code | Reproducible and explainable; an LLM may explain it but never computes it. |

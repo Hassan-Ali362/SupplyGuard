@@ -1,0 +1,5 @@
+# Passed explicitly, so a .gitleaks.toml inside a scanned repository is never used.
+title = "SupplyGuard"
+
+[extend]
+useDefault = true

@@ -28,6 +28,7 @@ class Settings(BaseSettings):
 
     storage_root: Path = Path("/data/storage")
     workspace_root: Path = Path("/data/workspaces")
+    scanjobs_root: Path = Path("/data/scanjobs")
 
     # Ingestion limits (bytes unless noted).
     max_upload_bytes: int = 200 * 1024 * 1024
@@ -43,6 +44,9 @@ class Settings(BaseSettings):
     github_max_repo_kb: int = 500 * 1024
 
     scan_time_limit_seconds: int = 900
+    # Longest wait for one scanner tool, including time queued behind another scan. Must
+    # exceed SCANNER_TOOL_TIMEOUT_SECONDS in the scanner container.
+    scanner_wait_seconds: int = 300
 
     # Vulnerability intelligence. Only package names and versions are sent to OSV.dev.
     osv_api_url: str = "https://api.osv.dev"

@@ -18,7 +18,7 @@ COPY alembic.ini ./
 COPY migrations ./migrations
 COPY tests ./tests
 
-RUN mkdir -p /data/storage /data/workspaces && chown -R app:app /data
+RUN mkdir -p /data/storage /data/workspaces /data/scanjobs && chown -R app:app /data
 USER app
 
 EXPOSE 8000

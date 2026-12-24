@@ -70,3 +70,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: docker compose build
+      - name: Scanner self-test (real tools)
+        run: >-
+          docker run --rm --network none --read-only --tmpfs /tmp
+          -v "$PWD/services/scanner:/opt/scanner:ro" supplyguard-scanner:dev
+          python /opt/scanner/selftest.py

@@ -6,7 +6,7 @@ from fastapi.responses import JSONResponse
 from sqlalchemy import text
 
 from supplyguard.api.errors import install_error_handlers
-from supplyguard.api.routes import auth, findings, graph, orgs, repositories, scans
+from supplyguard.api.routes import auth, findings, graph, orgs, repositories, scanners, scans
 from supplyguard.config import get_settings
 from supplyguard.db import get_engine
 from supplyguard.logging import configure_logging, log
@@ -65,6 +65,7 @@ def create_app() -> FastAPI:
         scans.router,
         findings.router,
         graph.router,
+        scanners.router,
     ):
         app.include_router(router, prefix="/api/v1")
 

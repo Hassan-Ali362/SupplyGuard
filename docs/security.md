@@ -29,6 +29,25 @@ The vulnerability stage sends **only package names and versions** to the fixed O
 API (`SG_OSV_API_URL`); never file contents or repository names. Advisory ids from
 responses are validated before being used in a URL, and response bodies are size-capped.
 
+## Scanner tools (`services/scanner`)
+
+Gitleaks and Syft are third-party programs reading hostile input, so they run in their own
+container: no network, no credentials, no database, read-only root and source tree, all
+capabilities dropped, with memory, CPU, PID, time and output-size limits. Images are pinned
+by digest. A job names a tool from a fixed list and a scan id, never a path or command.
+Tool output is treated as untrusted when the worker reads it.
+
+* **Secret values never leave Gitleaks.** It runs with `--redact=100`, and only the rule,
+  file, line and entropy are passed on, not the matched line.
+* **A repository cannot switch detection off.** Its `.gitleaks.toml`, `.gitleaksignore`,
+  `gitleaks:allow` comments and `.syft.yaml` have no effect.
+* `services/scanner/selftest.py` checks both with the real tools. Gitleaks' own default
+  allowlist (such as lockfiles and `node_modules`) still applies.
+* If the scanner is down or a tool fails, the scan is **partial**, never clean.
+
+The original archive is kept for rescans, so any secret in it is still in the storage
+volume until the repository is deleted.
+
 ## Third-party advisory content
 
 Advisory summaries, details and references come from public databases and are treated as
@@ -68,7 +87,7 @@ request ID. Web: CSP (`default-src 'self'`, `frame-ancestors 'none'`, `object-sr
 |---|---|---|
 | CSP allows `'unsafe-inline'` scripts | Weaker XSS defence-in-depth | Nonce-based CSP via `proxy.ts` |
 | No trustworthy client IP behind the Next.js proxy | Per-IP rate limits apply to all clients as one bucket (per-email login limits still work) | Put a reverse proxy that sets the client address in front for any non-local deployment |
-| Docker is the only isolation boundary for ingestion | Adequate for parsing; not for executing code (which never happens) | Separate network-less scanner container in phase 4; gVisor/microVM if dynamic analysis is ever added |
+| Docker is the only isolation boundary for ingestion | Adequate for parsing; not for executing code (which never happens) | Third-party tools already run in a separate network-less container; gVisor/microVM if dynamic analysis is ever added |
 | No email verification or password reset | Local deployment only | Before any hosted deployment |
 | Private GitHub repositories unsupported | — | GitHub App integration |
-| Workspaces volume is shared by concurrent scans | Per-scan directories, deleted after each scan | Per-scan tmpfs when the scanner container lands |
+| Workspaces volume is shared by concurrent scans | Per-scan directories, deleted after each scan | The scanner sees all current workspaces, read-only |

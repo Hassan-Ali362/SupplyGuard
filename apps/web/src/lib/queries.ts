@@ -6,6 +6,7 @@ import { ApiError, api } from "@/lib/api";
 import { useOrgStore } from "@/lib/org-store";
 import type {
   AttackGraph,
+  ComponentPage,
   DependencyPage,
   Ecosystem,
   FindingDetail,
@@ -16,6 +17,7 @@ import type {
   RepositoryDetail,
   ScanBrief,
   ScanDetail,
+  SecretPage,
 } from "@/lib/types";
 
 export const keys = {
@@ -77,6 +79,24 @@ export function useAttackGraph(org: string | null, scanId: string, includeDev: b
     queryKey: ["org", org ?? "", "scan", scanId, "graph", includeDev] as const,
     queryFn: () => api<AttackGraph>(`/orgs/${org}/scans/${scanId}/graph${qs({ include_dev: includeDev })}`),
     enabled: !!org && enabled,
+    placeholderData: (prev) => prev,
+  });
+}
+
+export function useScanSecrets(org: string | null, scanId: string, query: string) {
+  return useQuery({
+    queryKey: ["org", org ?? "", "scan", scanId, "secrets", query] as const,
+    queryFn: () => api<SecretPage>(`/orgs/${org}/scans/${scanId}/secrets${query}`),
+    enabled: !!org,
+    placeholderData: (prev) => prev,
+  });
+}
+
+export function useScanSbom(org: string | null, scanId: string, query: string) {
+  return useQuery({
+    queryKey: ["org", org ?? "", "scan", scanId, "sbom", query] as const,
+    queryFn: () => api<ComponentPage>(`/orgs/${org}/scans/${scanId}/sbom${query}`),
+    enabled: !!org,
     placeholderData: (prev) => prev,
   });
 }

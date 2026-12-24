@@ -10,6 +10,7 @@ from supplyguard.models.repos import (
     ScanStatus,
     SourceType,
 )
+from supplyguard.models.scanners import SbomComponent, SecretFinding
 
 __all__ = [
     "Advisory",
@@ -22,10 +23,12 @@ __all__ = [
     "Organization",
     "Repository",
     "Role",
+    "SbomComponent",
     "Scan",
     "ScanEvent",
     "ScanManifest",
     "ScanStatus",
+    "SecretFinding",
     "SourceType",
     "User",
     "UserSession",

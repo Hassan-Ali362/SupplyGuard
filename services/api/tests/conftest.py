@@ -2,9 +2,11 @@
 and Redis DB 15. Run inside the compose stack:  docker compose run --rm api pytest
 """
 
+import json
 import os
 import shutil
 import tempfile
+from contextlib import contextmanager
 from pathlib import Path
 
 _tmp = Path(tempfile.mkdtemp(prefix="sg-tests-"))
@@ -17,6 +19,7 @@ os.environ["SG_REDIS_URL"] = (
 )
 os.environ["SG_STORAGE_ROOT"] = str(_tmp / "storage")
 os.environ["SG_WORKSPACE_ROOT"] = str(_tmp / "workspaces")
+os.environ["SG_SCANJOBS_ROOT"] = str(_tmp / "scanjobs")
 os.environ["SG_TRUST_PROXY_HEADERS"] = "false"
 
 import httpx  # noqa: E402
@@ -83,8 +86,6 @@ class FakeOsv:
             self.matches.setdefault(match, []).append(record["id"])
 
     def handle(self, request: httpx.Request) -> httpx.Response:
-        import json
-
         self.calls.append(f"{request.method} {request.url.path}")
         if self.fail:
             return httpx.Response(503)
@@ -120,6 +121,42 @@ def fake_osv(monkeypatch: pytest.MonkeyPatch) -> FakeOsv:
 
     monkeypatch.setattr(osv.OsvClient, "__init__", init)
     monkeypatch.setattr(osv.time, "sleep", lambda _s: None)
+    return fake
+
+
+class FakeScanner:
+    """Stands in for the scanner container. By default both tools succeed and find
+    nothing; tests set `secrets`, `components` or `fail` ({tool: ToolResult})."""
+
+    def __init__(self, directory: Path) -> None:
+        self.directory = directory
+        self.secrets: list[dict] = []
+        self.components: list[dict] = []
+        self.fail: dict = {}
+
+    @contextmanager
+    def run_tool(self, tool, scan_id, name):  # noqa: ANN001, ANN201
+        from supplyguard.scanning.toolrunner import ToolResult
+
+        if tool in self.fail:
+            yield self.fail[tool]
+            return
+        if tool == "gitleaks":
+            data = {"findings": self.secrets, "total": len(self.secrets)}
+            yield ToolResult("ok", None, "test", data, self.directory)
+            return
+        cyclonedx = {"bomFormat": "CycloneDX", "components": self.components}
+        (self.directory / "cyclonedx.json").write_text(json.dumps(cyclonedx), "utf-8")
+        (self.directory / "spdx.json").write_text('{"spdxVersion": "SPDX-2.3"}', "utf-8")
+        yield ToolResult("ok", None, "test", {}, self.directory)
+
+
+@pytest.fixture(autouse=True)
+def fake_scanner(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> FakeScanner:
+    from supplyguard.scanning import scanners
+
+    fake = FakeScanner(tmp_path)
+    monkeypatch.setattr(scanners, "run_tool", fake.run_tool)
     return fake
 
 
