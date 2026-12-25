@@ -14,6 +14,7 @@ import {
   type NodeProps,
 } from "@xyflow/react";
 import { X } from "lucide-react";
+import { useTheme } from "next-themes";
 import Link from "next/link";
 import { useMemo, useState } from "react";
 
@@ -126,13 +127,14 @@ export function GraphCanvas({
   selected: string | null;
   onSelect: (id: string | null) => void;
 }) {
+  const { resolvedTheme } = useTheme();
   const flow = useMemo(() => layout(graph, selected), [graph, selected]);
   return (
     <ReactFlow
       nodes={flow.nodes}
       edges={flow.edges}
       nodeTypes={nodeTypes}
-      colorMode="dark"
+      colorMode={resolvedTheme === "light" ? "light" : "dark"}
       fitView
       fitViewOptions={{ padding: 0.15 }}
       minZoom={0.1}

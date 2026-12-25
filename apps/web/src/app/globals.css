@@ -5,7 +5,7 @@
 @custom-variant dark (&:is(.dark *));
 
 /*
- * SupplyGuard design tokens. Dark-first: a cool charcoal base, a single cyan "signal"
+ * SupplyGuard design tokens. Dark by default, with a light theme: a cool charcoal base, a single cyan "signal"
  * accent for focus and selection, and severity colours reserved for security state only.
  */
 @theme inline {
@@ -65,9 +65,65 @@
   --radius-2xl: calc(var(--radius) * 1.8);
 }
 
-:root,
-.dark {
+/*
+ * Light theme. Severity and accent colours are darker steps of the same hues, chosen so
+ * text in them keeps at least 4.5:1 on every surface, including their own 10% tint.
+ */
+:root {
   --radius: 0.5rem;
+  color-scheme: light;
+
+  --background: oklch(0.985 0.002 255);
+  --surface: oklch(1 0 0);
+  --surface-raised: oklch(0.965 0.004 255);
+  --foreground: oklch(0.21 0.01 255);
+  --subtle: oklch(0.53 0.014 255);
+
+  --card: var(--surface);
+  --card-foreground: var(--foreground);
+  --popover: oklch(1 0 0);
+  --popover-foreground: var(--foreground);
+  --primary: oklch(0.24 0.012 255);
+  --primary-foreground: oklch(0.985 0.002 255);
+  --secondary: oklch(0.945 0.005 255);
+  --secondary-foreground: var(--foreground);
+  --muted: oklch(0.95 0.005 255);
+  --muted-foreground: oklch(0.47 0.015 255);
+  --accent: oklch(0.945 0.006 255);
+  --accent-foreground: var(--foreground);
+  --border: oklch(0.21 0.01 255 / 13%);
+  --input: oklch(0.21 0.01 255 / 20%);
+  --ring: oklch(0.55 0.1 215 / 60%);
+
+  --signal: oklch(0.48 0.085 215);
+  --destructive: oklch(0.52 0.2 27);
+
+  --sev-critical: oklch(0.48 0.2 22);
+  --sev-high: oklch(0.54 0.145 48);
+  --sev-medium: oklch(0.51 0.105 95);
+  --sev-low: oklch(0.5 0.1 250);
+  --ok: oklch(0.49 0.11 155);
+  --unknown: oklch(0.51 0.015 255);
+
+  --chart-1: #257de0;
+  --chart-2: #f47230;
+  --chart-3: #00b894;
+  --chart-4: #f2a600;
+  --chart-5: #ee7fac;
+
+  --sidebar: oklch(0.97 0.003 255);
+  --sidebar-foreground: oklch(0.38 0.014 255);
+  --sidebar-primary: var(--signal);
+  --sidebar-primary-foreground: oklch(0.985 0.002 255);
+  --sidebar-accent: oklch(0.93 0.006 255);
+  --sidebar-accent-foreground: var(--foreground);
+  --sidebar-border: oklch(0.21 0.01 255 / 10%);
+  --sidebar-ring: var(--ring);
+}
+
+/* Dark theme, the default. */
+.dark {
+  color-scheme: dark;
 
   --background: oklch(0.155 0.006 255);
   --surface: oklch(0.185 0.007 255);
@@ -124,7 +180,6 @@
   }
   html {
     @apply font-sans;
-    color-scheme: dark;
   }
   body {
     @apply bg-background text-foreground;

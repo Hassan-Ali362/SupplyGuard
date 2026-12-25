@@ -84,6 +84,7 @@ export function SeverityCounts({
         <span key={s} className={cn("inline-flex items-center gap-1", TONE[s].text)} title={TONE[s].label}>
           <SeverityDot severity={s} />
           {counts[s]}
+          <span className="font-normal text-muted-foreground">{TONE[s].label.toLowerCase()}</span>
         </span>
       ))}
     </span>

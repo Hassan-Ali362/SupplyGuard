@@ -1,7 +1,8 @@
 "use client";
 
-import { Bell, ChevronsUpDown, ClipboardCheck, FolderGit2, LayoutDashboard, LogOut, Scale, ShieldAlert } from "lucide-react";
+import { Bell, ChevronsUpDown, ClipboardCheck, FolderGit2, LayoutDashboard, LogOut, Monitor, Moon, Scale, ShieldAlert, Sun } from "lucide-react";
 import Link from "next/link";
+import { useTheme } from "next-themes";
 import { usePathname, useRouter } from "next/navigation";
 import { Suspense, useEffect } from "react";
 
@@ -11,6 +12,8 @@ import {
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuLabel,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
@@ -27,6 +30,12 @@ const NAV = [
   { href: "/policies", label: "Policies", icon: ClipboardCheck },
   { href: "/licences", label: "Licence policy", icon: Scale },
   { href: "/notifications", label: "Notifications", icon: Bell },
+];
+
+const THEMES = [
+  { value: "light", label: "Light", icon: Sun },
+  { value: "dark", label: "Dark", icon: Moon },
+  { value: "system", label: "Same as system", icon: Monitor },
 ];
 
 export function AppShell({ children }: { children: React.ReactNode }) {
@@ -157,6 +166,7 @@ function UserMenu() {
   const router = useRouter();
   const { data: me } = useMe();
   const logout = useLogout();
+  const { theme, setTheme } = useTheme();
   if (!me) return null;
   return (
     <DropdownMenu>
@@ -170,6 +180,15 @@ function UserMenu() {
         </span>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start" side="top" className="w-56">
+        <DropdownMenuLabel className="text-xs font-normal text-subtle">Theme</DropdownMenuLabel>
+        <DropdownMenuRadioGroup value={theme} onValueChange={setTheme}>
+          {THEMES.map(({ value, label, icon: Icon }) => (
+            <DropdownMenuRadioItem key={value} value={value}>
+              <Icon className="size-4" aria-hidden /> {label}
+            </DropdownMenuRadioItem>
+          ))}
+        </DropdownMenuRadioGroup>
+        <DropdownMenuSeparator />
         <DropdownMenuItem
           onSelect={() => logout.mutate(undefined, { onSettled: () => router.replace("/login") })}
         >
