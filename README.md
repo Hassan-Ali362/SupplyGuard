@@ -9,6 +9,42 @@ from and what that exposes it to.
 > Other ecosystems are detected but not yet analysed, and the UI says so. No finding is
 > ever shown that a real advisory source did not produce. See [Roadmap](#roadmap).
 
+## Demo
+
+A real scan of [OWASP NodeGoat](https://github.com/OWASP/NodeGoat), a public project that is
+vulnerable on purpose (25 December 2026; waiting times are shortened):
+
+![Importing a repository, the finished scan, the attack graph, a finding and a what-if simulation](docs/images/demo.gif)
+
+<details>
+<summary>Screenshots</summary>
+
+**Risk score and findings**: 1,091 packages, 133 of them with known advisories, one malicious.
+
+![Risk score of 100 with its largest contributors, and the list of findings](docs/images/scan-risk.png)
+
+**Attack graph**: how a vulnerable package gets into the project.
+
+![Zoomed-in dependency graph with the malicious package fsevents selected](docs/images/attack-graph.png)
+
+**A finding**: what to do about it, and the paths that bring it in.
+
+![Finding page for the malicious package fsevents 1.2.9](docs/images/finding.png)
+
+**Secrets and code weaknesses**: the values of secrets are never stored or shown.
+
+![Three possible secrets and the first code injection findings](docs/images/secrets-and-code.png)
+
+**What-if simulation**: predicted effect of fixing every critical and high finding.
+
+![Predicted risk score falling from 100 to 74](docs/images/what-if.png)
+
+**Light mode**: dark is the default; the user menu switches to light or follows the system.
+
+![The risk score and findings in the light theme](docs/images/light-mode.png)
+
+</details>
+
 ## What works today
 
 | Capability | Notes |
