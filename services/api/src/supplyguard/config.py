@@ -32,6 +32,7 @@ class Settings(BaseSettings):
 
     # Ingestion limits (bytes unless noted).
     max_upload_bytes: int = 200 * 1024 * 1024
+    max_image_bytes: int = 1024 * 1024 * 1024  # an exported container image
     max_extracted_bytes: int = 1024 * 1024 * 1024
     max_file_bytes: int = 100 * 1024 * 1024
     max_archive_entries: int = 50_000

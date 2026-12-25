@@ -26,6 +26,9 @@ WORKSPACES = Path(os.environ.get("SCANNER_WORKSPACE_ROOT", "/data/workspaces"))
 HOME = Path("/opt/scanner")
 TIMEOUT = int(os.environ.get("SCANNER_TOOL_TIMEOUT_SECONDS", "240"))
 MAX_OUTPUT_BYTES = 200 * 1024 * 1024
+# Unpacking a container image takes temporary space: per file, and in all.
+MAX_LAYER_BYTES = 2 * 1024 * 1024 * 1024
+MAX_UNPACKED_BYTES = 3 * 1024 * 1024 * 1024
 MAX_FINDINGS = 5000
 MAX_SNIPPET_LINES = 6
 MAX_SNIPPET_LINE = 200
@@ -50,29 +53,48 @@ class ToolFailed(Exception):
         self.reason = reason
 
 
-def _limits() -> None:
-    resource.setrlimit(resource.RLIMIT_FSIZE, (MAX_OUTPUT_BYTES, MAX_OUTPUT_BYTES))
-    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+def _folder_bytes(folder: Path) -> int:
+    total = 0
+    for root, _dirs, files in os.walk(folder):
+        for name in files:
+            try:
+                total += os.lstat(os.path.join(root, name)).st_blocks * 512
+            except FileNotFoundError:
+                continue
+    return total
 
 
-def execute(args: list[str]) -> None:
+def execute(args: list[str], scratch: Path | None = None) -> None:
+    """`scratch` is a folder on disk for a tool that unpacks more than fits in memory."""
+    max_file = MAX_LAYER_BYTES if scratch else MAX_OUTPUT_BYTES
+
+    def limits() -> None:
+        resource.setrlimit(resource.RLIMIT_FSIZE, (max_file, max_file))
+        resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+
     # Tool output is discarded: it can quote repository content.
     proc = subprocess.Popen(
         args,
         cwd="/tmp",
-        env=_ENV,
+        env=_ENV | ({"TMPDIR": str(scratch)} if scratch else {}),
         stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
         start_new_session=True,
-        preexec_fn=_limits,
+        preexec_fn=limits,
     )
-    try:
-        code = proc.wait(timeout=TIMEOUT)
-    except subprocess.TimeoutExpired:
-        os.killpg(proc.pid, signal.SIGKILL)
-        proc.wait()
-        raise ToolFailed("timeout") from None
+    deadline = time.monotonic() + TIMEOUT
+    while True:
+        try:
+            code = proc.wait(timeout=1 if scratch else TIMEOUT)
+            break
+        except subprocess.TimeoutExpired:
+            too_large = scratch is not None and _folder_bytes(scratch) > MAX_UNPACKED_BYTES
+            if not too_large and time.monotonic() < deadline:
+                continue
+            os.killpg(proc.pid, signal.SIGKILL)
+            proc.wait()
+            raise ToolFailed("image_too_large" if too_large else "timeout") from None
     if code != 0:
         raise ToolFailed("out_of_memory" if code == -signal.SIGKILL else f"exit_{code}")
 
@@ -131,6 +153,29 @@ def run_syft(source: Path, out: Path, name: str) -> dict:
             f"--output=spdx-json={out / 'spdx.json'}",
         ]
     )
+    return {"files": ["cyclonedx.json", "spdx.json"]}
+
+
+def run_syft_image(archive: Path, out: Path, name: str) -> dict:
+    """An image exported with `docker save`. It is unpacked and read, never started."""
+    scratch = JOBS / "tmp"
+    shutil.rmtree(scratch, ignore_errors=True)
+    scratch.mkdir()
+    try:
+        execute(
+            [
+                "syft",
+                "scan",
+                f"docker-archive:{archive}",
+                f"--source-name={name}",
+                "--quiet",
+                f"--output=cyclonedx-json={out / 'cyclonedx.json'}",
+                f"--output=spdx-json={out / 'spdx.json'}",
+            ],
+            scratch,
+        )
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
     return {"files": ["cyclonedx.json", "spdx.json"]}
 
 
@@ -226,7 +271,7 @@ def run_semgrep(source: Path, out: Path, _name: str) -> dict:
     }
 
 
-TOOLS = {"gitleaks": run_gitleaks, "syft": run_syft, "semgrep": run_semgrep}
+TOOLS = {"gitleaks": run_gitleaks, "syft": run_syft, "syft-image": run_syft_image, "semgrep": run_semgrep}
 VERSION_ARGS = {
     "gitleaks": ["gitleaks", "version"],
     "syft": ["syft", "version", "-o", "json"],
@@ -239,7 +284,7 @@ def tool_versions() -> dict[str, str]:
     for tool, args in VERSION_ARGS.items():
         text = subprocess.run(args, env=_ENV, capture_output=True, text=True, check=True).stdout
         versions[tool] = json.loads(text)["version"] if tool == "syft" else text.strip()
-    return versions
+    return versions | {"syft-image": versions["syft"]}
 
 
 def handle(job: str, request: dict, versions: dict[str, str]) -> None:
@@ -255,8 +300,9 @@ def handle(job: str, request: dict, versions: dict[str, str]) -> None:
             raise ToolFailed("invalid_request")
         if not isinstance(scan_id, str) or not _UUID.fullmatch(scan_id):
             raise ToolFailed("invalid_request")
-        source = WORKSPACES / scan_id / "src"
-        if source.is_symlink() or not source.is_dir():
+        image = tool == "syft-image"
+        source = WORKSPACES / scan_id / ("image.tar" if image else "src")
+        if source.is_symlink() or not (source.is_file() if image else source.is_dir()):
             raise ToolFailed("source_missing")
         result |= {"version": versions[tool], **TOOLS[tool](source, out, name)}
         result["status"] = "ok"

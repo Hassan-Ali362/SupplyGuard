@@ -96,11 +96,13 @@ export function FindingsTable({
   items,
   loading,
   showRepository,
+  image,
   empty,
 }: {
   items: Finding[] | undefined;
   loading: boolean;
   showRepository?: boolean;
+  image?: boolean;
   empty: React.ReactNode;
 }) {
   if (loading && !items) {
@@ -133,7 +135,9 @@ export function FindingsTable({
               </p>
               <p className="truncate text-xs text-muted-foreground">
                 {showRepository && f.repository ? `${f.repository.name} · ` : ""}
-                {f.package.is_direct
+                {image || f.repository?.source_type === "image"
+                  ? "In a container image"
+                  : f.package.is_direct
                   ? "Direct"
                   : f.example_path.length > 2
                     ? `Transitive via ${f.example_path.at(-2)}`

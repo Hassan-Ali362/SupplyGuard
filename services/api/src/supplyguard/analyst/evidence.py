@@ -16,11 +16,13 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from supplyguard.intel import advisories
-from supplyguard.intel.osv import OSV_ECOSYSTEMS
+from supplyguard.intel.osv import osv_ecosystem
+from supplyguard.intel.semver import scheme_for
 from supplyguard.licensing import decide
 from supplyguard.models import (
     Advisory,
     CodeFinding,
+    ContainerFinding,
     Dependency,
     Finding,
     LicensePolicy,
@@ -30,7 +32,6 @@ from supplyguard.models import (
     SecretFinding,
     Simulation,
 )
-from supplyguard.simulation.ranges import order_key
 
 _ADVISORY = re.compile(
     r"\b(?:CVE-\d{4}-\d{4,}|GHSA(?:-[0-9a-z]{4}){3}|MAL-\d{4}-\d+|PYSEC-\d{4}-\d+|GO-\d{4}-\d+"
@@ -118,10 +119,11 @@ def package_advice(dep: Dependency, found: list[Any]) -> str:
     fixable = [(f, a) for f, a in found if f.fixed_versions]
     if not fixable:
         return f"No fixed version of {dep.name} is published for these advisories."
-    ecosystem = OSV_ECOSYSTEMS[dep.ecosystem]
+    ecosystem = osv_ecosystem(dep.ecosystem)
+    scheme = scheme_for(ecosystem)
     candidates = sorted(
         {v for f, _ in fixable for v in f.fixed_versions},
-        key=lambda v: order_key(dep.ecosystem, v),
+        key=lambda v: scheme.parse(v) or scheme.zero,
     )
     for version in candidates:
         if all(
@@ -273,6 +275,32 @@ def _add_code_and_secrets(ev: Evidence, db: Session, scan: Scan) -> None:
     )
 
 
+def _add_containers(ev: Evidence, db: Session, scan: Scan) -> None:
+    part = (scan.summary or {}).get("containers") or {}
+    if not part.get("files") and "image" not in part:
+        return
+    found = db.scalars(select(ContainerFinding).where(ContainerFinding.scan_id == scan.id)).all()
+    found = sorted(found, key=lambda c: (_RANK.get(c.severity, 4), c.path, c.line))
+    data: dict[str, Any] = {
+        "check": part.get("status", "not run"),
+        "total": len(found),
+        "worst": [
+            {
+                "title": c.title,
+                "severity": c.severity,
+                "at": f"{clean(c.path, 120)}:{c.line}" if c.line else "the image",
+                "detail": clean(c.message, 200),
+                "fix": clean(c.remediation, 160),
+            }
+            for c in found[:6]
+        ],
+    }
+    if image := part.get("image"):
+        data["image"] = {k: clean(v, 120) if v else None for k, v in image.items()}
+        data["note"] = "The scan is of a container image; source code and secrets are not checked."
+    ev.add("container settings", f"{len(found)} risky container settings", data)
+
+
 def _add_licences(ev: Evidence, db: Session, scan: Scan) -> None:
     policy = db.get(LicensePolicy, scan.organization_id)
     rows = db.execute(
@@ -417,6 +445,7 @@ def collect(
 
     _add_packages(ev, db, scan, None)
     _add_code_and_secrets(ev, db, scan)
+    _add_containers(ev, db, scan)
     _add_licences(ev, db, scan)
     for dep, found in groups[:40]:
         if dep.id not in subjects:

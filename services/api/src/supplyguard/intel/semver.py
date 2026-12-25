@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from functools import total_ordering
 from typing import Any
 
-from supplyguard.intel import pep440
+from supplyguard.intel import distro, pep440
 
 _SEMVER = re.compile(
     r"^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)"
@@ -64,6 +64,16 @@ SCHEMES = {
     "Go": NPM,
     "crates.io": NPM,
 }
+
+
+def scheme_for(ecosystem: str) -> Scheme:
+    """`ecosystem` as OSV writes it, for distributions with the release: "Debian:12"."""
+    family = ecosystem.split(":", 1)[0]
+    if family in ("Debian", "Ubuntu"):
+        return Scheme(distro.parse_deb, distro.DEB_ZERO)
+    if family == "Alpine":
+        return Scheme(distro.parse_apk, distro.APK_ZERO)
+    return SCHEMES[ecosystem]
 
 
 def range_affects(events: list[dict[str, str]], version: Any, scheme: Scheme = NPM) -> bool | None:

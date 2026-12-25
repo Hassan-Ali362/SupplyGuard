@@ -9,7 +9,7 @@ import { FormField } from "@/components/form-field";
 import { PageHeader, Panel } from "@/components/page";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { UploadProgress, ZipDropzone, validateZip } from "@/components/zip-dropzone";
+import { UploadProgress, ZipDropzone, validateUpload, type UploadKind } from "@/components/zip-dropzone";
 import { errorMessage } from "@/lib/api";
 import { uploadWithProgress, useImportGitHub, useOrgId } from "@/lib/queries";
 import type { Repository, ScanBrief } from "@/lib/types";
@@ -27,9 +27,18 @@ export default function NewRepositoryPage() {
           <TabsList>
             <TabsTrigger value="zip">Upload ZIP</TabsTrigger>
             <TabsTrigger value="github">Public GitHub</TabsTrigger>
+            <TabsTrigger value="image">Container image</TabsTrigger>
           </TabsList>
           <TabsContent value="zip" className="mt-4">
-            <ZipForm />
+            <UploadForm kind="zip" />
+          </TabsContent>
+          <TabsContent value="image" className="mt-4 space-y-4">
+            <UploadForm kind="image" />
+            <p className="text-xs leading-relaxed text-muted-foreground">
+              Export one image with <code className="font-mono">docker save -o image.tar name:tag</code>.
+              Its packages are checked for known vulnerabilities (Debian, Ubuntu, Alpine, npm, PyPI,
+              Go and Cargo). The image is never started, and it is not searched for secret files.
+            </p>
           </TabsContent>
           <TabsContent value="github" className="mt-4">
             <GitHubForm />
@@ -52,7 +61,7 @@ export default function NewRepositoryPage() {
   );
 }
 
-function ZipForm() {
+function UploadForm({ kind }: { kind: UploadKind }) {
   const router = useRouter();
   const qc = useQueryClient();
   const orgId = useOrgId();
@@ -62,15 +71,15 @@ function ZipForm() {
   const [progress, setProgress] = useState<number | null>(null);
 
   function choose(f: File | null) {
-    setError(f ? validateZip(f) : null);
-    setFile(f && !validateZip(f) ? f : null);
-    if (f && !name) setName(f.name.replace(/\.zip$/i, "").slice(0, 200));
+    setError(f ? validateUpload(f, kind) : null);
+    setFile(f && !validateUpload(f, kind) ? f : null);
+    if (f && !name) setName(f.name.replace(/\.(zip|tar)$/i, "").slice(0, 200));
   }
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
     if (!file || !orgId) return;
-    if (!name.trim()) return setError("Enter a repository name");
+    if (!name.trim()) return setError("Enter a name");
     setError(null);
     setProgress(0);
     const form = new FormData();
@@ -78,7 +87,7 @@ function ZipForm() {
     form.append("file", file);
     try {
       const res = await uploadWithProgress<{ repository: Repository; scan: ScanBrief }>(
-        `/orgs/${orgId}/repositories/upload`,
+        `/orgs/${orgId}/repositories/${kind === "image" ? "image/" : ""}upload`,
         form,
         setProgress,
       );
@@ -94,10 +103,10 @@ function ZipForm() {
   return (
     <Panel className="p-5">
       <form onSubmit={submit} className="space-y-5">
-        <ZipDropzone file={file} onChange={choose} disabled={busy} />
+        <ZipDropzone kind={kind} file={file} onChange={choose} disabled={busy} />
         <FormField
-          id="zip-name"
-          label="Repository name"
+          id={`${kind}-name`}
+          label={kind === "image" ? "Name" : "Repository name"}
           value={name}
           maxLength={200}
           disabled={busy}

@@ -7,7 +7,7 @@ export type Role = "owner" | "admin" | "member" | "viewer";
 export type ScanStatus = "queued" | "running" | "completed" | "partial" | "failed";
 export type Severity = "critical" | "high" | "medium" | "low" | "unknown";
 export const SEVERITIES: Severity[] = ["critical", "high", "medium", "low", "unknown"];
-export type SourceType = "zip" | "github";
+export type SourceType = "zip" | "github" | "image";
 
 export interface Org {
   id: string;
@@ -140,6 +140,8 @@ export interface DependencySummary {
   projects: number;
   lockfiles: LockfileReport[];
   manifests_not_analysed: string[];
+  /** Container images: packages that could not be looked up, by type. */
+  not_checked?: Record<string, number>;
   complete: boolean;
 }
 
@@ -209,6 +211,28 @@ export interface ScanSummary {
     files_not_analysed?: number;
     files_partly_analysed?: number;
     languages?: string[];
+  };
+  containers?: {
+    status: ToolStatus;
+    findings: number;
+    by_severity: Record<"high" | "medium" | "low", number>;
+    base_images: {
+      image: string;
+      path: string;
+      line: number;
+      pinned: boolean;
+      ended: string | null;
+    }[];
+    files?: number;
+    unreadable?: string[];
+    /** Only for scans of an exported image. */
+    image?: {
+      tag: string | null;
+      created: string | null;
+      platform: string;
+      system: string | null;
+      runs_as: string;
+    };
   };
   sbom?: ToolSummary & {
     components?: number;
@@ -423,9 +447,27 @@ export interface FindingDetail extends Finding {
     lockfiles: string[];
     osv_modified?: string;
     also_reported_as?: string[];
+    /** Container images: the installed packages, and the files that list them. */
+    installed?: string[];
+    locations?: string[];
   };
   dependency_id: string;
   created_at: string;
+}
+
+export interface ContainerPage {
+  items: {
+    id: string;
+    rule_id: string;
+    title: string;
+    message: string;
+    remediation: string;
+    severity: "high" | "medium" | "low";
+    path: string;
+    line: number;
+  }[];
+  total: number;
+  status: ToolStatus;
 }
 
 export interface Coverage {
@@ -667,6 +709,7 @@ export type PolicyRule =
   | "pinned_versions"
   | "secrets"
   | "code"
+  | "containers"
   | "risk_score";
 export type PolicyVerdict = "pass" | "review" | "fail";
 
@@ -711,7 +754,9 @@ export type ChangeCounts = Record<
   | "secrets_new"
   | "secrets_resolved"
   | "code_new"
-  | "code_resolved",
+  | "code_resolved"
+  | "containers_new"
+  | "containers_resolved",
   number | null
 > & { policies_changed: number };
 
@@ -750,6 +795,7 @@ export interface ScanChanges {
     suspicious: { package: string; level: PackageLevel }[] | null;
     secrets: { new: ChangedPlace[]; resolved: ChangedPlace[] } | null;
     code: { new: ChangedPlace[]; resolved: ChangedPlace[] } | null;
+    containers: { new: ChangedPlace[]; resolved: ChangedPlace[] } | null;
     policies: { name: string; before: PolicyVerdict | null; after: PolicyVerdict }[];
     not_comparable: string[];
   } | null;

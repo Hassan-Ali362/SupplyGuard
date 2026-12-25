@@ -65,16 +65,23 @@ class BodySizeLimitMiddleware:
     Content-Length.
     """
 
-    def __init__(self, app: ASGIApp, default_limit: int, upload_limit: int) -> None:
+    def __init__(
+        self, app: ASGIApp, default_limit: int, upload_limit: int, image_limit: int
+    ) -> None:
         self.app = app
         self.default_limit = default_limit
         self.upload_limit = upload_limit
+        self.image_limit = image_limit
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
             await self.app(scope, receive, send)
             return
-        limit = self.upload_limit if scope["path"].endswith("/upload") else self.default_limit
+        limit = self.default_limit
+        if scope["path"].endswith("/image/upload"):
+            limit = self.image_limit
+        elif scope["path"].endswith("/upload"):
+            limit = self.upload_limit
         declared = dict(scope["headers"]).get(b"content-length")
         if declared is not None and declared.isdigit() and int(declared) > limit:
             await _reject(send, 413, "payload_too_large", "Request body too large")

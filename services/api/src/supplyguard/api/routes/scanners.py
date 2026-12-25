@@ -13,7 +13,7 @@ from supplyguard.api.deps import DB, Viewer
 from supplyguard.api.errors import not_found
 from supplyguard.api.routes.findings import _count, _like, _scan_or_404
 from supplyguard.api.schemas import ORM
-from supplyguard.models import CodeFinding, SbomComponent, SecretFinding
+from supplyguard.models import CodeFinding, ContainerFinding, SbomComponent, SecretFinding
 from supplyguard.scanning.scanners import SBOM_FILES
 from supplyguard.storage import get_storage, sbom_key
 
@@ -136,6 +136,47 @@ def scan_code_findings(
         items=[CodeFindingOut.model_validate(r) for r in rows],
         total=_count(db, query),
         status=_status(scan.summary, "code"),
+    )
+
+
+class ContainerFindingOut(ORM):
+    id: uuid.UUID
+    rule_id: str
+    title: str
+    message: str
+    remediation: str
+    severity: str
+    path: str
+    line: int
+
+
+class ContainerPage(BaseModel):
+    items: list[ContainerFindingOut]
+    total: int
+    status: str
+
+
+@router.get("/containers", response_model=ContainerPage)
+def scan_container_findings(
+    scan_id: uuid.UUID,
+    membership: Viewer,
+    db: DB,
+    limit: int = Query(100, ge=1, le=500),
+    offset: int = Query(0, ge=0),
+) -> ContainerPage:
+    scan = _scan_or_404(db, membership.organization_id, scan_id)
+    query = select(ContainerFinding).where(ContainerFinding.scan_id == scan.id)
+    order = (
+        case(_LEVEL_RANK, value=ContainerFinding.severity, else_=9),
+        ContainerFinding.path,
+        ContainerFinding.line,
+        ContainerFinding.id,
+    )
+    rows = db.scalars(query.order_by(*order).limit(limit).offset(offset)).all()
+    return ContainerPage(
+        items=[ContainerFindingOut.model_validate(r) for r in rows],
+        total=_count(db, query),
+        status=_status(scan.summary, "containers"),
     )
 
 

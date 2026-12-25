@@ -260,9 +260,9 @@ def _load(path: Path) -> dict[str, Any] | None:
     return data if isinstance(data, dict) else None
 
 
-def build_sbom(db: Session, scan: Scan) -> bool:
+def build_sbom(db: Session, scan: Scan, tool: str = "syft") -> bool:
     meaning = "No SBOM is available for this scan."
-    with run_tool("syft", scan.id, scan.repository.name) as result:
+    with run_tool(tool, scan.id, scan.repository.name) as result:
         if result.status != "ok" or result.directory is None:
             return _not_run(db, scan, "sbom", result, meaning)
         documents = {f: _load(result.directory / n) for f, n in SBOM_FILES.items()}

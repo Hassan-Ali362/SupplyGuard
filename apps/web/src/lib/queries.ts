@@ -19,6 +19,7 @@ import type {
   AttackGraph,
   ChangeOptions,
   CodeFindingPage,
+  ContainerPage,
   Comparison,
   ComponentPage,
   DependencyPage,
@@ -117,6 +118,15 @@ export function useScanCode(org: string | null, scanId: string, query: string) {
   return useQuery({
     queryKey: ["org", org ?? "", "scan", scanId, "code", query] as const,
     queryFn: () => api<CodeFindingPage>(`/orgs/${org}/scans/${scanId}/code${query}`),
+    enabled: !!org,
+    placeholderData: (prev) => prev,
+  });
+}
+
+export function useScanContainers(org: string | null, scanId: string, query: string) {
+  return useQuery({
+    queryKey: ["org", org ?? "", "scan", scanId, "containers", query] as const,
+    queryFn: () => api<ContainerPage>(`/orgs/${org}/scans/${scanId}/containers${query}`),
     enabled: !!org,
     placeholderData: (prev) => prev,
   });

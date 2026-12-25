@@ -58,6 +58,28 @@ class CodeFinding(UUIDPk, Base):
     snippet: Mapped[list[str] | None] = mapped_column(ARRAY(Text))
 
 
+class ContainerFinding(UUIDPk, Base):
+    """A risky setting in a Dockerfile, Compose file or image. Kept apart from findings in
+    source code and dependencies."""
+
+    __tablename__ = "container_findings"
+    __table_args__ = (Index("ix_container_findings_scan", "scan_id", "severity"),)
+
+    organization_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False
+    )
+    scan_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("scans.id", ondelete="CASCADE"), nullable=False
+    )
+    rule_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    title: Mapped[str] = mapped_column(String(200), nullable=False)
+    message: Mapped[str] = mapped_column(Text, nullable=False)
+    remediation: Mapped[str] = mapped_column(Text, nullable=False)
+    severity: Mapped[str] = mapped_column(String(16), nullable=False)  # high|medium|low
+    path: Mapped[str] = mapped_column(String(1024), nullable=False)
+    line: Mapped[int] = mapped_column(Integer, nullable=False)  # 0: the image itself
+
+
 class SbomComponent(UUIDPk, Base):
     """A component from the scan's CycloneDX SBOM. The documents are in object storage."""
 

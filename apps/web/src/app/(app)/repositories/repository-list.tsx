@@ -172,7 +172,8 @@ export function SourceLabel({ repo }: { repo: Repository }) {
     </span>
   ) : (
     <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
-      <FileArchive className="size-3.5" aria-hidden /> ZIP upload
+      <FileArchive className="size-3.5" aria-hidden />
+      {repo.source_type === "image" ? "Container image" : "ZIP upload"}
     </span>
   );
 }

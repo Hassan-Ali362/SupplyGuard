@@ -11,6 +11,7 @@ from supplyguard.analyst.evidence import _finding_groups, clean, package_advice
 from supplyguard.models import (
     AnalystAnswer,
     CodeFinding,
+    ContainerFinding,
     Dependency,
     PackageAssessment,
     Repository,
@@ -161,10 +162,32 @@ def build(db: Session, scan: Scan, commentary: AnalystAnswer | None) -> str:
         done = (s.get("code") or {}).get("status") == "complete"
         lines += ["No rule matched." if done else "Not checked, or not fully.", ""]
 
+    containers = s.get("containers") or {}
+    risky = db.scalars(select(ContainerFinding).where(ContainerFinding.scan_id == scan.id)).all()
+    lines += ["## Container settings", ""]
+    if risky:
+        order = {"high": 0, "medium": 1, "low": 2}
+        risky = sorted(risky, key=lambda c: (order.get(c.severity, 3), c.path, c.line))
+        lines += _table(
+            ["Severity", "Setting", "Where"],
+            [
+                [c.severity, _md(c.title), _md(f"{c.path}:{c.line}" if c.line else c.path)]
+                for c in risky[:_MAX_ROWS]
+            ],
+            len(risky),
+        )
+    elif containers.get("status") == "complete":
+        has_files = containers.get("files") or "image" in containers
+        lines += ["No rule matched." if has_files else "There are no container files.", ""]
+    else:
+        lines += ["Not checked, or not fully.", ""]
+
     gaps = [f"Not covered by the score: {', '.join(risk['not_covered'])}."] if risk else []
     if missing := deps.get("manifests_not_analysed"):
         gaps.append(f"{len(missing)} manifest files without exact versions were not checked.")
     if unpinned := deps.get("unpinned"):
         gaps.append(f"{unpinned} requirements without an exact version were not checked.")
+    if skipped := deps.get("not_checked"):
+        gaps.append(f"{sum(skipped.values())} packages of types without support were not checked.")
     lines += ["## Limits", "", *(f"- {g}" for g in gaps), "- Git history was not searched.", ""]
     return "\n".join(lines)

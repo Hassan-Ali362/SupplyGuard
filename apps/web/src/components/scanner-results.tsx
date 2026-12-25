@@ -16,7 +16,7 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { errorMessage } from "@/lib/api";
-import { qs, useOrgId, useScanCode, useScanSbom, useScanSecrets } from "@/lib/queries";
+import { qs, useOrgId, useScanCode, useScanContainers, useScanSbom, useScanSecrets } from "@/lib/queries";
 import type { LicenseCategory, ScanDetail } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
@@ -331,6 +331,73 @@ export function SbomSection({ scan }: { scan: ScanDetail }) {
           </Panel>
         </>
       )}
+    </Section>
+  );
+}
+
+export function ContainersSection({ scan }: { scan: ScanDetail }) {
+  const summary = scan.summary.containers!;
+  const [page, setPage] = useState(0);
+  const query = qs({ limit: PAGE_SIZE, offset: page * PAGE_SIZE });
+  const found = useScanContainers(useOrgId(), scan.id, query);
+  const items = found.data?.items;
+  if (!summary.image && !summary.files) return null; // no container files in this repository
+  return (
+    <Section
+      title={summary.findings ? `Container settings (${summary.findings.toLocaleString()})` : "Container settings"}
+      description={
+        summary.image
+          ? "The image’s own settings. They are separate from the packages inside it, and are not part of a score."
+          : `Fixed checks of ${summary.files} Dockerfile and Compose ${summary.files === 1 ? "file" : "files"}. Base images are judged by their name only, not downloaded; to check the packages inside, upload the built image.`
+      }
+    >
+      {summary.base_images.length ? (
+        <Panel className="divide-y">
+          {summary.base_images.slice(0, 20).map((b, i) => (
+            <div key={i} className="flex flex-wrap items-center justify-between gap-x-4 px-4 py-2 text-xs">
+              <span className="min-w-0 truncate font-mono" title={b.image}>
+                {b.image}
+              </span>
+              <span className="text-muted-foreground">
+                {b.path}:{b.line}
+                {b.pinned ? " · pinned by digest" : ""}
+                {b.ended ? <span className="text-sev-high"> · support ended {b.ended}</span> : null}
+              </span>
+            </div>
+          ))}
+        </Panel>
+      ) : null}
+      <Panel>
+        {found.isError ? (
+          <Message error>{errorMessage(found.error)}</Message>
+        ) : !items ? (
+          <Message>Loading…</Message>
+        ) : items.length === 0 ? (
+          <Message>No rule matched.</Message>
+        ) : (
+          <ul className={cn("divide-y", found.isFetching && "opacity-60")}>
+            {items.map((f) => (
+              <li key={f.id} className="space-y-1.5 px-4 py-3">
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                  <SeverityBadge severity={f.severity} />
+                  <span className="text-sm font-medium">{f.title}</span>
+                  {f.line ? (
+                    <span className="min-w-0 truncate font-mono text-xs text-muted-foreground" title={f.path}>
+                      {f.path}:{f.line}
+                    </span>
+                  ) : null}
+                </div>
+                <p className="text-sm break-words text-muted-foreground">{f.message}</p>
+                <p className="text-sm">
+                  <span className="text-muted-foreground">Fix: </span>
+                  {f.remediation}
+                </p>
+              </li>
+            ))}
+          </ul>
+        )}
+        <Pager page={page} total={found.data?.total ?? 0} onPage={setPage} />
+      </Panel>
     </Section>
   );
 }

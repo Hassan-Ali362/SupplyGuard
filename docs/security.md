@@ -70,6 +70,12 @@ Tool output is treated as untrusted when the worker reads it.
 The original archive is kept for rescans, so any secret in it is still in the storage
 volume until the repository is deleted.
 
+**Exported images** are never started, loaded into Docker or unpacked by the worker, which reads
+only `manifest.json` and the settings file from the archive. Syft unpacks the layers inside
+the scanner container, on the job volume, with limits per file (2 GB) and in all (3 GB), and the
+copy is deleted afterwards. Values of variables that look like secrets are not stored in
+findings, only the names. The uploaded image itself is kept for rescans, like other archives.
+
 ## Third-party advisory content
 
 Advisory summaries, details and references come from public databases and are treated as

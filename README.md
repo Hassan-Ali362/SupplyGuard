@@ -4,7 +4,7 @@ A software supply chain security analyzer. It ingests a repository (ZIP upload o
 GitHub URL), takes an immutable snapshot of it, and analyses what the software is built
 from and what that exposes it to.
 
-> **Status: phases 0–7.** Ingestion, scan orchestration, authentication and tenant
+> **Status: phases 0–8.** Ingestion, scan orchestration, authentication and tenant
 > isolation, and **npm-family, Python, Go and Rust dependency analysis against OSV.dev** work end to end.
 > Other ecosystems are detected but not yet analysed, and the UI says so. No finding is
 > ever shown that a real advisory source did not produce. See [Roadmap](#roadmap).
@@ -16,10 +16,12 @@ from and what that exposes it to.
 | Accounts & workspaces | Email/password (argon2id), server-side sessions, personal organization per user, roles (owner/admin/member/viewer), every query scoped to the organization. |
 | ZIP upload | Streamed with size caps, validated before any scan runs, then extracted defensively (path traversal, symlinks, ZIP bombs, duplicates, encryption). Up to 200 MB. |
 | Public GitHub import | `https://github.com/owner/repo[/tree/<ref>]`, pinned to an exact commit. Fixed-host allowlist, no user-supplied URL is ever fetched. |
-| Scan jobs | Celery worker; real stage events (fetch → extract → detect → secrets → code → sbom → dependencies → vulnerabilities → packages → score) drive the progress UI. Atomic claim, worker-loss detection, re-queue on worker start. |
+| Scan jobs | Celery worker; real stage events (fetch → extract → detect → secrets → code → containers → sbom → dependencies → vulnerabilities → packages → score) drive the progress UI. Atomic claim, worker-loss detection, re-queue on worker start. |
 | npm dependency graph | `package-lock.json` / `npm-shrinkwrap.json` v1–v3 (Node-style nested resolution, workspaces, aliases), `pnpm-lock.yaml` v6 and v9 (workspaces, peer variants), `yarn.lock` Yarn Classic v1 (workspaces). Direct vs transitive, dev-only, depth, every path to each package (capped). Yarn Berry and `bun.lock` are reported as not yet supported. A `package.json` without a lockfile is reported, not guessed. |
 | Python dependency graph | `poetry.lock`, `uv.lock` (version 1), `pdm.lock`, `Pipfile.lock` and pinned `requirements*.txt` (with `-r`/`-c` includes), using PEP 440 version ordering. Requirements without an exact version are listed as not checked, never guessed, and make the score a lower bound. `Pipfile.lock` and requirements files do not record what pulls a package in, so its parent is shown as unknown. Whether a requirements file is dev-only is inferred from its name. |
 | Go and Rust dependencies | `go.mod` (complete from Go 1.17; older files list only part of the tree, and the scan says so) and `Cargo.lock` with workspaces, dev-only status read from `Cargo.toml`. `go.mod` does not record what pulls an indirect module in or which modules only tests use, and the Go standard library is not checked. `Cargo.lock` covers all platforms and features, so it can list crates a build does not use. RustSec notices such as "unmaintained" are listed separately and not scored. |
+| Container files | Dockerfiles and Compose files are checked for base images without support or without a fixed version, secrets in build variables, root users, privileged services, a mounted Docker socket and more. Base images are judged by name (end-of-life dates from endoflife.date, bundled with a retrieval date), not downloaded. Not part of the risk score. |
+| Container images | Upload one image exported with `docker save` (up to 1 GB). Its Debian, Ubuntu, Alpine, npm, PyPI, Go and Cargo packages are checked against OSV.dev using each distribution's own version order, and its settings are checked. Packages of other types are counted as not checked and make the scan partial. Images are never started or pulled, get no risk score, and are not searched for secret files. |
 | Risk score | Deterministic 0–100 dependency risk score with a stored, line-by-line explanation, documented in [docs/risk-score.md](docs/risk-score.md). Unknown coverage gives "unknown" or a lower bound, never a reassuring 0. |
 | Secret detection | Gitleaks in an isolated, network-less container. Reports file, line, rule and whether the rule matches a known format or a generic pattern. Values are redacted inside the scanner and never stored. Git history is not scanned. |
 | Code checks (SAST) | Semgrep with SupplyGuard's own 25 rules for JavaScript, TypeScript and Python, such as code, command and SQL injection. Shows severity, confidence, CWE, the matched lines (possible secrets hidden) and a fix. Each file is analysed on its own, so problems that span files are missed. `node_modules`, `vendor`, `site-packages` and minified files are skipped. |
@@ -34,7 +36,7 @@ from and what that exposes it to.
 | AI analyst (optional) | Explains a scan, a finding, the score or a what-if result, and answers questions, using only the recorded facts, which are listed with each answer. Works with Groq or any server that speaks the OpenAI chat format; off until you set `SG_LLM_PROVIDER` in `.env`. Advisory ids, versions and references that are not in the scan are removed from answers and reported; the reasoning itself cannot be checked. It never sees secret values or source code and cannot change findings or the score. So far tested against a stand-in server, not a live model. |
 | Report | Markdown report of a scan, written from the database without AI. An AI commentary can be added and is marked as such. |
 | Detection | Manifests, lockfiles and container files for npm/pnpm/Yarn/Bun, Python (pip/Poetry/uv/Pipenv/PDM), Maven/Gradle, NuGet, Go, Cargo, Composer, Bundler, Docker/Compose; language breakdown; manifests lacking a lockfile are flagged. Detection is **not** analysis. |
-| Policies | Rules every new scan is judged by: vulnerabilities by severity, malicious packages, licences, approved or refused packages, pinned versions, secrets, code weaknesses, risk score limit. Results are pass, needs review or fail, with evidence and what to do. A check that did not run never passes. Nothing is enforced until you add a policy. |
+| Policies | Rules every new scan is judged by: vulnerabilities by severity, malicious packages, licences, approved or refused packages, pinned versions, secrets, code weaknesses, container settings, risk score limit. Results are pass, needs review or fail, with evidence and what to do. A check that did not run never passes. Nothing is enforced until you add a policy. |
 | CI | `cli/supplyguard_ci.py` (Python, no dependencies) uploads a project with a workspace token, waits, prints the policy results and exits with 1 if one fails. |
 | Monitoring | Daily or weekly scans, and scans after a push through a signed GitHub webhook (GitHub must be able to reach the server). In-app notifications for new severe findings, suspicious packages, secrets, failing policies, a rising score and failed automatic scans. Nothing is sent by email or to other services. |
 | Security over time | Risk score per scan, and what changed between any two scans of a repository: findings new and resolved, dependencies, suspicious packages, secrets, code weaknesses, policy results. An area whose check did not complete in both scans is reported as not comparable instead of resolved. |
@@ -112,8 +114,8 @@ docs/                architecture and security notes
 | 5 | What-If simulation (remove / upgrade / replace / parent update / resolve criticals), remediation patches | ✅ |
 | 6 | Malicious-package intelligence | ✅ |
 | 7 | AI Security Analyst (provider-independent; Groq adapter first), Markdown report | ✅ |
-| 8 | Policies, monitoring, webhooks, posture timeline, container scanning | next |
-| 9 | Hardening, performance, deployment | |
+| 8 | Policies, monitoring, webhooks, posture timeline, container scanning | ✅ |
+| 9 | Hardening, performance, deployment | next |
 
 An ecosystem is listed as *analysed* only once its parser and vulnerability integration
 pass fixture tests (`services/api/src/supplyguard/ecosystems.py`).

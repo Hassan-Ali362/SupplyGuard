@@ -32,6 +32,11 @@ from supplyguard.scanning.analysis import (
     analyse_vulnerabilities,
     score_scan,
 )
+from supplyguard.scanning.containers import (
+    analyse_image_packages,
+    check_image_settings,
+    scan_container_files,
+)
 from supplyguard.scanning.liveness import heartbeat, is_alive
 from supplyguard.scanning.packages import assess_packages
 from supplyguard.scanning.scanners import build_sbom, scan_code, scan_secrets
@@ -43,12 +48,16 @@ STAGES = (
     "detect",
     "secrets",
     "code",
+    "containers",
     "sbom",
     "dependencies",
     "vulnerabilities",
     "packages",
     "score",
 )
+
+# An exported container image has no source tree and no lockfiles.
+IMAGE_STAGES = ("fetch", "sbom", "containers", "vulnerabilities")
 
 INTERRUPTED = "The scan was interrupted because its worker stopped. Start a new scan to retry."
 
@@ -166,6 +175,9 @@ def _run_stages(db: Session, scan: Scan, workspace: Path) -> None:
     try:
         shutil.rmtree(workspace, ignore_errors=True)
         workspace.mkdir(parents=True)
+        if scan.repository.source_type == SourceType.IMAGE:
+            _run_image_stages(db, scan, workspace)
+            return
         with _stage(db, scan, "fetch"):
             _fetch(db, scan, workspace)
         with _stage(db, scan, "extract"):
@@ -176,6 +188,8 @@ def _run_stages(db: Session, scan: Scan, workspace: Path) -> None:
             secrets_complete = scan_secrets(db, scan)
         with _stage(db, scan, "code"):
             code_complete = scan_code(db, scan)
+        with _stage(db, scan, "containers"):
+            containers_complete = scan_container_files(db, scan, source_root, manifests)
         with _stage(db, scan, "sbom"):
             sbom_complete = build_sbom(db, scan)
         with _stage(db, scan, "dependencies"):
@@ -196,15 +210,11 @@ def _run_stages(db: Session, scan: Scan, workspace: Path) -> None:
                 packages_complete,
                 secrets_complete,
                 code_complete,
+                containers_complete,
                 sbom_complete,
             )
         )
-        scan.status = ScanStatus.COMPLETED if complete else ScanStatus.PARTIAL
-        scan.current_stage = None
-        finish_scan(db, scan)
-        scan.finished_at = datetime.now(UTC)
-        db.commit()
-        log.info("scan.completed", scan_id=str(scan.id))
+        _complete(db, scan, complete)
     except IngestionError as exc:
         log.info("scan.rejected", scan_id=str(scan.id), code=exc.code)
         _fail(db, scan, exc.code, exc.message)
@@ -217,10 +227,39 @@ def _run_stages(db: Session, scan: Scan, workspace: Path) -> None:
         shutil.rmtree(workspace, ignore_errors=True)
 
 
+def _complete(db: Session, scan: Scan, complete: bool) -> None:
+    scan.status = ScanStatus.COMPLETED if complete else ScanStatus.PARTIAL
+    scan.current_stage = None
+    finish_scan(db, scan)
+    scan.finished_at = datetime.now(UTC)
+    db.commit()
+    log.info("scan.completed", scan_id=str(scan.id))
+
+
+def _run_image_stages(db: Session, scan: Scan, workspace: Path) -> None:
+    scan.stages_total = len(IMAGE_STAGES)
+    archive = workspace / "image.tar"
+    with _stage(db, scan, "fetch"):
+        _fetch(db, scan, workspace)
+        shutil.copyfile(get_storage().local_path(scan.archive_key or ""), archive)
+    with _stage(db, scan, "sbom"):
+        sbom_complete = build_sbom(db, scan, "syft-image")
+    with _stage(db, scan, "containers"):
+        check_image_settings(db, scan, archive)
+    if scan.summary["sbom"]["status"] not in ("complete", "incomplete"):
+        # Without a package list there is nothing to look up, and no result to show.
+        raise IngestionError(
+            "image_unreadable", "The image's packages could not be listed, so it was not checked"
+        )
+    with _stage(db, scan, "vulnerabilities"):
+        packages_complete = analyse_image_packages(db, scan)
+    _complete(db, scan, sbom_complete and packages_complete)
+
+
 def _fetch(db: Session, scan: Scan, workspace: Path) -> None:
     storage = get_storage()
     repo = scan.repository
-    if repo.source_type == SourceType.ZIP:
+    if repo.source_type != SourceType.GITHUB:
         if not scan.archive_key or not storage.exists(scan.archive_key):
             raise IngestionError("archive_missing", "The uploaded archive is no longer available")
         _event(

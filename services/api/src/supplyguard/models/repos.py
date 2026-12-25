@@ -35,6 +35,7 @@ def _enum(cls: type[enum.Enum], length: int = 24) -> Enum:
 class SourceType(enum.StrEnum):
     ZIP = "zip"
     GITHUB = "github"
+    IMAGE = "image"  # a container image exported with `docker save`
 
 
 class ScanStatus(enum.StrEnum):

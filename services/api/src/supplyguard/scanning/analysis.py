@@ -36,7 +36,7 @@ from supplyguard.deps.python import (
 from supplyguard.deps.yarn import parse_yarn_lock
 from supplyguard.ingestion.manifests import DetectedManifest
 from supplyguard.intel import advisories
-from supplyguard.intel.osv import OSV_ECOSYSTEMS, OsvClient, OsvUnavailable
+from supplyguard.intel.osv import OsvClient, OsvUnavailable, osv_ecosystem
 from supplyguard.logging import log
 from supplyguard.models import Advisory, Dependency, DependencyEdge, Finding, Scan, ScanEvent
 from supplyguard.scoring import risk
@@ -539,7 +539,7 @@ class PackageMatches:
 def match_package(
     key: tuple[str, str, str], vulns: list[dict[str, str]], records: dict[str, Advisory]
 ) -> PackageMatches:
-    ecosystem, name, version = OSV_ECOSYSTEMS[key[0]], key[1], key[2]
+    ecosystem, name, version = osv_ecosystem(key[0]), key[1], key[2]
     out = PackageMatches([], [], set(), 0)
     current: list[tuple[Advisory, dict[str, str]]] = []
     for vuln in vulns:

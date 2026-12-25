@@ -107,6 +107,16 @@ function Changes({
       body: <Places list={c.code?.resolved ?? []} />,
     },
     {
+      label: "New container settings",
+      count: n.containers_new ?? 0,
+      body: <Places list={c.containers?.new ?? []} />,
+    },
+    {
+      label: "Container settings no longer found",
+      count: n.containers_resolved ?? 0,
+      body: <Places list={c.containers?.resolved ?? []} />,
+    },
+    {
       label: "Dependencies added, removed or updated",
       count: c.packages?.length ? (n.packages_added ?? 0) + (n.packages_removed ?? 0) + (n.packages_updated ?? 0) : 0,
       body: (

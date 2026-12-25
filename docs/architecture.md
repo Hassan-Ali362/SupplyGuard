@@ -46,7 +46,8 @@ instead, strips hop-by-hop headers, and reads the API address at runtime.
 3. **Claim (worker).** `UPDATE … WHERE status='queued'` — exactly one delivery runs a scan.
 4. **Stages.** `fetch` (GitHub download, or the stored archive) → `extract` (defensive
    extraction into a per-scan workspace) → `detect` (manifests, lockfiles, languages) →
-   `secrets` (Gitleaks) → `code` (Semgrep, bundled rules) → `sbom` (Syft; documents stored under `sboms/<org>/<scan>/`) →
+   `secrets` (Gitleaks) → `code` (Semgrep, bundled rules) → `containers` (Dockerfiles and
+   Compose files, see below) → `sbom` (Syft; documents stored under `sboms/<org>/<scan>/`) →
    `dependencies` (lockfiles parsed into one deduplicated graph per scan; nothing is
    installed or executed) → `vulnerabilities` (registry packages checked against OSV.dev;
    advisories cached globally, findings stored per scan) → `packages` (registry metadata
@@ -62,6 +63,22 @@ instead, strips hop-by-hop headers, and reads the API address at runtime.
 
 The UI polls a scan only while it is `queued` or `running`; all progress shown comes from
 recorded events.
+
+## Containers
+
+Two separate things, both in `scanning/containers.py`:
+
+* **Files in a repository.** Dockerfiles and Compose files are read as text and judged by a
+  fixed list of rules. Results go to `container_findings`, apart from dependency and code
+  findings, and do not affect the risk score.
+* **Exported images** (`docker save`), a repository with source type `image`. They have four
+  stages: `fetch` → `sbom` (Syft reads the archive in the scanner container) → `containers` (the
+  image's settings) → `vulnerabilities`. Distributions publish advisories per source package,
+  so installed packages are grouped by it, and versions are ordered by dpkg's or apk's rules
+  (`intel/distro.py`). Debian flaws marked "unimportant" become notices, not findings.
+
+End-of-life dates (`intel/eol.json`) are a dated copy from endoflife.date. Refresh it now and
+then; products and releases it does not know are not judged.
 
 ## What-if simulation
 
@@ -120,6 +137,7 @@ users ─< memberships >─ organizations ─< repositories ─< scans ─< scan
   └─< user_sessions          └─< audit_logs                 ├──< dependencies ─< dependency_edges
                                                             ├──< secret_findings
                                                             ├──< code_findings
+                                                            ├──< container_findings
                                                             ├──< sbom_components
                                                             ├──< simulations
                                                             ├──< package_assessments

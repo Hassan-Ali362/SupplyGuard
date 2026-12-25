@@ -1,4 +1,7 @@
+import tempfile
 import uuid
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 
 import structlog
 from fastapi import FastAPI, Request
@@ -33,6 +36,16 @@ from supplyguard.security.middleware import (
 from supplyguard.security.ratelimit import get_redis
 
 
+@asynccontextmanager
+async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
+    # Uploads are buffered here while they arrive. /tmp is a small in-memory file system in
+    # the container, too small for an exported image.
+    folder = get_settings().storage_root / "incoming"
+    folder.mkdir(parents=True, exist_ok=True)
+    tempfile.tempdir = str(folder)
+    yield
+
+
 def create_app() -> FastAPI:
     settings = get_settings()
     configure_logging(settings.log_level)
@@ -43,6 +56,7 @@ def create_app() -> FastAPI:
         docs_url="/api/docs",
         openapi_url="/api/openapi.json",
         redoc_url=None,
+        lifespan=_lifespan,
     )
     install_error_handlers(app)
 
@@ -65,6 +79,7 @@ def create_app() -> FastAPI:
         BodySizeLimitMiddleware,
         default_limit=1024 * 1024,
         upload_limit=settings.max_upload_bytes + 1024 * 1024,
+        image_limit=settings.max_image_bytes + 1024 * 1024,
     )
     app.add_middleware(
         OriginCheckMiddleware,

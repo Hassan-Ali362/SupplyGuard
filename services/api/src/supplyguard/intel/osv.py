@@ -19,6 +19,21 @@ from supplyguard.logging import log
 # Ecosystem ids used by SupplyGuard → OSV ecosystem names.
 OSV_ECOSYSTEMS = {"npm": "npm", "pypi": "PyPI", "go": "Go", "cargo": "crates.io"}
 
+
+def osv_ecosystem(ecosystem: str) -> str:
+    """Our id to OSV's. Distribution packages carry the release: "debian:12"."""
+    family, _, release = ecosystem.partition(":")
+    if family == "debian":
+        return f"Debian:{release}"
+    if family == "alpine":
+        return f"Alpine:v{release}"
+    if family == "ubuntu":
+        year, _, month = release.partition(".")
+        lts = month == "04" and year.isdigit() and int(year) % 2 == 0
+        return f"Ubuntu:{release}{':LTS' if lts else ''}"
+    return OSV_ECOSYSTEMS[ecosystem]
+
+
 _BATCH_SIZE = 1000  # querybatch maximum
 _MAX_RESPONSE_BYTES = 32 * 1024 * 1024
 _ATTEMPTS = 3
@@ -148,7 +163,7 @@ class OsvClient:
             for i in order:
                 eco, name, version = batch[i]
                 query: dict[str, Any] = {
-                    "package": {"ecosystem": OSV_ECOSYSTEMS[eco], "name": name},
+                    "package": {"ecosystem": osv_ecosystem(eco), "name": name},
                     "version": version,
                 }
                 if pending[i]:

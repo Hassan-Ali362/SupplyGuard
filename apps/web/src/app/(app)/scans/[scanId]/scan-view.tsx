@@ -13,7 +13,7 @@ import {
   filterParams,
 } from "@/components/findings-table";
 import { AttackGraphView } from "@/components/attack-graph";
-import { CodeSection, SbomSection, SecretsSection } from "@/components/scanner-results";
+import { CodeSection, ContainersSection, SbomSection, SecretsSection } from "@/components/scanner-results";
 import { ComparisonSection, LicenceSection } from "@/components/sbom-insights";
 import { ChangesSection } from "@/components/scan-changes";
 import { PoliciesSection } from "@/components/scan-policies";
@@ -54,12 +54,16 @@ const STAGES = [
   { id: "detect", label: "Detect", detail: "Find manifests and languages" },
   { id: "secrets", label: "Secrets", detail: "Search files with Gitleaks" },
   { id: "code", label: "Code", detail: "Check source with Semgrep" },
+  { id: "containers", label: "Containers", detail: "Check container settings" },
   { id: "sbom", label: "SBOM", detail: "List components with Syft" },
   { id: "dependencies", label: "Dependencies", detail: "Parse lockfiles into a graph" },
   { id: "vulnerabilities", label: "Advisories", detail: "Match against OSV.dev" },
   { id: "packages", label: "Packages", detail: "Look for signs of malice" },
   { id: "score", label: "Score", detail: "Deterministic risk score" },
 ] as const;
+
+const IMAGE_STAGES = ["fetch", "sbom", "containers", "vulnerabilities"];
+const isImage = (scan: ScanDetail) => scan.repository.source_type === "image";
 
 const finished = (status: string) => status === "completed" || status === "partial";
 
@@ -128,7 +132,7 @@ export function ScanView({ scanId }: { scanId: string }) {
         actions={
           <>
             <ScanStatusBadge status={data.status} stage={data.current_stage} className="text-sm" />
-            {finished(data.status) && data.summary.dependencies?.total ? (
+            {finished(data.status) && data.summary.dependencies?.total && !isImage(data) ? (
               <Button asChild variant="outline" size="sm">
                 <Link href={`/scans/${data.id}/what-if`}>What if…</Link>
               </Button>
@@ -165,14 +169,20 @@ export function ScanView({ scanId }: { scanId: string }) {
         <Section title="Snapshot">
           <Snapshot scan={data} />
         </Section>
-        <Section title="Languages" description="By bytes of source, excluding vendored code.">
-          <Languages scan={data} />
-        </Section>
+        {isImage(data) ? (
+          <Section title="Image" description="As recorded in the exported image.">
+            <ImageFacts scan={data} />
+          </Section>
+        ) : (
+          <Section title="Languages" description="By bytes of source, excluding vendored code.">
+            <Languages scan={data} />
+          </Section>
+        )}
       </div>
 
       {data.status === "partial" ? <PartialNotice scan={data} /> : null}
 
-      {finished(data.status) && data.summary.dependencies ? (
+      {finished(data.status) && data.summary.dependencies && !isImage(data) ? (
         <Section title="Risk score" description="Dependency risk from known advisories, by fixed and documented rules.">
           <RiskPanel risk={data.summary.risk} />
         </Section>
@@ -184,6 +194,7 @@ export function ScanView({ scanId }: { scanId: string }) {
       ) : null}
       {finished(data.status) && data.summary.secrets ? <SecretsSection scan={data} /> : null}
       {finished(data.status) && data.summary.code ? <CodeSection scan={data} /> : null}
+      {finished(data.status) && data.summary.containers ? <ContainersSection scan={data} /> : null}
       {finished(data.status) && data.summary.sbom ? (
         <>
           <SbomSection scan={data} />
@@ -192,7 +203,7 @@ export function ScanView({ scanId }: { scanId: string }) {
         </>
       ) : null}
 
-      {finished(data.status) ? (
+      {finished(data.status) && !isImage(data) ? (
         <>
           <Ecosystems scan={data} />
           <Warnings scan={data} />
@@ -211,10 +222,10 @@ function StageTrack({ scan }: { scan: ScanDetail }) {
   const states = stageStates(scan);
   // Scans from before a stage was added never ran it.
   const stages = STAGES.filter(
-    ({ id }) => !finished(scan.status) || scan.events.some((e) => e.stage === id),
+    ({ id }) => (!finished(scan.status) && (!isImage(scan) || IMAGE_STAGES.includes(id))) || scan.events.some((e) => e.stage === id),
   );
   return (
-    <ol className="grid grid-cols-2 gap-px overflow-hidden rounded-lg border bg-border md:grid-cols-5">
+    <ol className="grid grid-cols-2 gap-px overflow-hidden rounded-lg border bg-border md:grid-cols-4">
       {stages.map(({ id, label, detail }, i) => {
         const { state, ms } = states[id];
         return (
@@ -264,7 +275,7 @@ function StageIcon({ state, index }: { state: StageState; index: number }) {
 
 function Snapshot({ scan }: { scan: ScanDetail }) {
   const rows: [string, React.ReactNode][] = [
-    ["Source", scan.repository.source_type === "github" ? "GitHub (public)" : "ZIP upload"],
+    ["Source", scan.repository.source_type === "github" ? "GitHub (public)" : isImage(scan) ? "Container image" : "ZIP upload"],
     ...(scan.repository.source_type === "github"
       ? ([
           ["Ref", scan.source_ref ?? "default branch"],
@@ -273,8 +284,12 @@ function Snapshot({ scan }: { scan: ScanDetail }) {
       : []),
     ["Archive SHA-256", <Mono key="a" value={scan.archive_sha256} />],
     ["Archive size", bytes(scan.archive_bytes)],
-    ["Files extracted", scan.file_count?.toLocaleString() ?? "—"],
-    ["Extracted size", bytes(scan.extracted_bytes)],
+    ...(isImage(scan)
+      ? []
+      : ([
+          ["Files extracted", scan.file_count?.toLocaleString() ?? "—"],
+          ["Extracted size", bytes(scan.extracted_bytes)],
+        ] as [string, React.ReactNode][])),
     ["Started", dateTime(scan.started_at)],
     ["Duration", duration(scan.started_at, scan.finished_at)],
   ];
@@ -285,6 +300,37 @@ function Snapshot({ scan }: { scan: ScanDetail }) {
           <div key={k} className="flex items-center justify-between gap-4 px-4 py-2">
             <dt className="text-muted-foreground">{k}</dt>
             <dd className="tnum min-w-0 truncate text-right">{v}</dd>
+          </div>
+        ))}
+      </dl>
+    </Panel>
+  );
+}
+
+function ImageFacts({ scan }: { scan: ScanDetail }) {
+  const image = scan.summary.containers?.image;
+  if (!image)
+    return (
+      <Panel className="px-4 py-6 text-center text-sm text-muted-foreground">
+        Available when the scan completes.
+      </Panel>
+    );
+  const rows = [
+    ["Name", image.tag ?? "not recorded"],
+    ["System", image.system ?? "not recognised"],
+    ["Platform", image.platform || "—"],
+    ["Runs as", image.runs_as],
+    ["Built", image.created ? dateTime(image.created) : "—"],
+  ];
+  return (
+    <Panel>
+      <dl className="divide-y text-sm">
+        {rows.map(([k, v]) => (
+          <div key={k} className="flex items-center justify-between gap-4 px-4 py-2">
+            <dt className="text-muted-foreground">{k}</dt>
+            <dd className="min-w-0 truncate text-right" title={v}>
+              {v}
+            </dd>
           </div>
         ))}
       </dl>
@@ -556,6 +602,15 @@ function PartialNotice({ scan }: { scan: ScanDetail }) {
   const packages = scan.summary.packages;
   if (packages && packages.status !== "complete")
     reasons.push("A package registry did not answer for every package, so some were not checked for signs of malice.");
+  const skipped = Object.entries(deps?.not_checked ?? {});
+  if (skipped.length)
+    reasons.push(
+      `Some packages have a type, release or version that is not supported and were not checked: ${skipped.map(([t, n]) => `${n} ${t}`).join(", ")}.`,
+    );
+  if (scan.summary.containers?.status === "incomplete")
+    reasons.push(
+      `Some container files could not be read: ${scan.summary.containers.unreadable?.slice(0, 5).join(", ")}.`,
+    );
   const secrets = scan.summary.secrets;
   const sbom = scan.summary.sbom;
   if (secrets?.status === "failed" || secrets?.status === "unavailable")
@@ -581,7 +636,9 @@ function PartialNotice({ scan }: { scan: ScanDetail }) {
             {r}
           </p>
         ))}
-        <p className="text-muted-foreground">Rescan the repository to try again.</p>
+        {skipped.length ? null : (
+          <p className="text-muted-foreground">Rescan the repository to try again.</p>
+        )}
       </div>
     </Panel>
   );
@@ -591,11 +648,17 @@ function Analysis({ scan }: { scan: ScanDetail }) {
   const deps = scan.summary.dependencies;
   const vulns = scan.summary.vulnerabilities;
   if (!deps) return null; // scans from before dependency analysis existed
+  const image = isImage(scan);
+  const unchecked = Object.values(deps.not_checked ?? {}).reduce((sum, n) => sum + n, 0);
   const stats: [string, React.ReactNode][] = [
     ["Packages", deps.total.toLocaleString()],
-    ["Direct", deps.direct.toLocaleString()],
-    ["Transitive", deps.transitive.toLocaleString()],
-    ["Dev only", deps.dev_only.toLocaleString()],
+    ...(image
+      ? ([["Not checked", unchecked.toLocaleString()]] as [string, React.ReactNode][])
+      : ([
+          ["Direct", deps.direct.toLocaleString()],
+          ["Transitive", deps.transitive.toLocaleString()],
+          ["Dev only", deps.dev_only.toLocaleString()],
+        ] as [string, React.ReactNode][])),
     [
       "Vulnerable",
       vulns?.status === "unavailable" ? (
@@ -617,18 +680,25 @@ function Analysis({ scan }: { scan: ScanDetail }) {
   ];
   return (
     <Section
-      title="Dependency risk"
+      title={image ? "Packages in the image" : "Dependency risk"}
       description={
         <>
           {coverageText(vulns?.status, vulns?.findings)}
           {vulns?.checked_at ? ` · checked ${dateTime(vulns.checked_at)} against ${vulns.source}` : ""}
           . A listed advisory means the package version is present, not that its vulnerable code is
-          reachable from this project.
+          reachable{image ? "" : " from this project"}.
+          {image
+            ? " Distribution packages are listed by source package, which can stand for several installed ones."
+            : ""}
         </>
       }
       actions={vulns?.by_severity ? <SeverityCounts counts={vulns.by_severity} /> : null}
     >
-      <div className="grid grid-cols-3 gap-px overflow-hidden rounded-lg border bg-border md:grid-cols-6">
+      <div
+        className={cn(
+          "grid grid-cols-2 gap-px overflow-hidden rounded-lg border bg-border",
+          image ? "md:grid-cols-4" : "md:grid-cols-6",
+        )}>
         {stats.map(([k, v]) => (
           <div key={k} className="bg-surface px-4 py-3">
             <p className="text-xs text-muted-foreground">{k}</p>
@@ -636,13 +706,13 @@ function Analysis({ scan }: { scan: ScanDetail }) {
           </div>
         ))}
       </div>
-      <Lockfiles scan={scan} />
+      {image ? null : <Lockfiles scan={scan} />}
       <Notices scan={scan} />
       <Tabs defaultValue="findings">
         <TabsList>
           <TabsTrigger value="findings">Findings</TabsTrigger>
-          <TabsTrigger value="graph">Attack graph</TabsTrigger>
-          <TabsTrigger value="dependencies">Dependencies</TabsTrigger>
+          {image ? null : <TabsTrigger value="graph">Attack graph</TabsTrigger>}
+          <TabsTrigger value="dependencies">{image ? "Packages" : "Dependencies"}</TabsTrigger>
         </TabsList>
         <TabsContent value="graph">
           <AttackGraphView scanId={scan.id} />
@@ -672,7 +742,7 @@ function Notices({ scan }: { scan: ScanDetail }) {
   return (
     <details className="rounded-lg border bg-surface px-4 py-3 text-sm">
       <summary className="cursor-pointer">
-        {notices.length} maintenance {notices.length === 1 ? "notice" : "notices"}
+        {notices.length} {notices.length === 1 ? "notice" : "notices"}
         <span className="text-muted-foreground"> · not vulnerabilities, not part of the score</span>
       </summary>
       <ul className="mt-2 space-y-1 text-xs">
@@ -741,6 +811,7 @@ function ScanFindings({ scan }: { scan: ScanDetail }) {
           <p className="px-4 py-6 text-sm text-sev-critical">{errorMessage(findings.error)}</p>
         ) : (
           <FindingsTable
+            image={isImage(scan)}
             items={findings.data?.items}
             loading={findings.isFetching}
             empty={
@@ -792,7 +863,7 @@ function ScanDependencies({ scan }: { scan: ScanDetail }) {
           className="h-8 w-56 text-sm"
         />
         <div className="flex gap-1" role="group" aria-label="Scope">
-          {(["all", "direct", "vulnerable", "dev"] as const).map((s) => (
+          {(isImage(scan) ? (["all", "vulnerable"] as const) : (["all", "direct", "vulnerable", "dev"] as const)).map((s) => (
             <button
               key={s}
               type="button"
@@ -827,7 +898,7 @@ function ScanDependencies({ scan }: { scan: ScanDetail }) {
             <TableHeader>
               <TableRow className="hover:bg-transparent">
                 <TableHead className="pl-4">Package</TableHead>
-                <TableHead>Relation</TableHead>
+                <TableHead>{isImage(scan) ? "Source" : "Relation"}</TableHead>
                 <TableHead className="text-right">Depth</TableHead>
                 <TableHead>License</TableHead>
                 <TableHead className="pr-4 text-right">Advisories</TableHead>
@@ -841,7 +912,7 @@ function ScanDependencies({ scan }: { scan: ScanDetail }) {
                     <span className="text-muted-foreground">@{d.version}</span>
                   </TableCell>
                   <TableCell className="text-xs text-muted-foreground">
-                    {d.is_local ? "Local / non-registry" : d.is_direct ? "Direct" : "Transitive"}
+                    {isImage(scan) ? (ECOSYSTEM_LABELS[d.ecosystem] ?? d.ecosystem) : d.is_local ? "Local / non-registry" : d.is_direct ? "Direct" : "Transitive"}
                     {d.dev_only ? " · dev" : ""}
                     {d.optional ? " · optional" : ""}
                   </TableCell>

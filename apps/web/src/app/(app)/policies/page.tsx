@@ -39,6 +39,7 @@ const RULES: Record<PolicyRule, { label: string; start: Record<string, unknown> 
   pinned_versions: { label: "Versions must be pinned", start: {} },
   secrets: { label: "Exposed secrets", start: { include_generic: false } },
   code: { label: "Code weaknesses by severity", start: { severities: ["high"] } },
+  containers: { label: "Container settings by severity", start: { severities: ["high"] } },
   risk_score: { label: "Risk score limit", start: { max_score: 60 } },
 };
 const selectClass =
@@ -65,6 +66,8 @@ function describe(p: PolicyInput): string {
         : "Secrets in a known provider’s format";
     case "code":
       return `Possible code weaknesses of severity: ${list(c.severities)}`;
+    case "containers":
+      return `Risky container settings of severity: ${list(c.severities)}`;
     case "risk_score":
       return `A risk score above ${c.max_score}`;
   }
@@ -295,7 +298,7 @@ function PolicyForm({
             onChange={(only_fixable) => setConfig({ only_fixable })}
           />
         </Row>
-      ) : form.rule === "code" ? (
+      ) : form.rule === "code" || form.rule === "containers" ? (
         <Row label="Applies to">{choices("severities", ["high", "medium", "low"])}</Row>
       ) : form.rule === "malicious_packages" ? (
         <Row label="Trust levels">

@@ -14,6 +14,7 @@ import type { FindingDetail } from "@/lib/types";
 const SEVERITY_SOURCE: Record<string, string> = {
   "advisory-database": "the advisory database’s own rating",
   "cvss-v3": "the CVSS v3 base score",
+  ubuntu: "Ubuntu’s own rating",
   "malicious-package": "listed as a malicious package",
 };
 
@@ -123,12 +124,14 @@ function Remediation({ f }: { f: FindingDetail }) {
           >
             Ask the AI analyst
           </Link>
+          {f.evidence.installed ? null : (
           <Link
             href={`/scans/${f.scan_id}/what-if?package=${f.dependency_id}`}
             className="text-signal hover:underline"
           >
             Simulate a fix
           </Link>
+          )}
         </span>
       }
     >
@@ -154,6 +157,20 @@ function Remediation({ f }: { f: FindingDetail }) {
 
 function Paths({ f }: { f: FindingDetail }) {
   const paths = f.evidence.paths.length ? f.evidence.paths : [f.example_path];
+  if (f.evidence.installed) {
+    return (
+      <Section title="Where it is" description="Packages in the image that this advisory applies to.">
+        <Panel className="space-y-2 px-4 py-3 font-mono text-xs">
+          <p>{f.evidence.installed.join(", ")}</p>
+          {f.evidence.locations?.map((l) => (
+            <p key={l} className="break-all text-muted-foreground">
+              {l}
+            </p>
+          ))}
+        </Panel>
+      </Section>
+    );
+  }
   return (
     <Section
       title="How it gets in"
@@ -232,8 +249,8 @@ function Facts({ f }: { f: FindingDetail }) {
         "No fix published"
       ),
     ],
-    ["Relation", f.package.is_direct ? "Direct dependency" : f.example_path.length > 2 ? `Transitive (depth ${f.evidence.depth ?? "?"})` : "Not direct; parent not recorded in the lockfile"],
-    ["Scope", f.package.dev_only ? "Development only" : "Production"],
+    ["Relation", f.evidence.installed ? "In a container image" : f.package.is_direct ? "Direct dependency" : f.example_path.length > 2 ? `Transitive (depth ${f.evidence.depth ?? "?"})` : "Not direct; parent not recorded in the lockfile"],
+...(f.evidence.installed ? [] : ([["Scope", f.package.dev_only ? "Development only" : "Production"]] as [string, React.ReactNode][])),
     ["Severity basis", a.severity_source ? SEVERITY_SOURCE[a.severity_source] ?? a.severity_source : "Not rated"],
     ["CVSS score", a.cvss_score != null ? a.cvss_score.toFixed(1) : "—"],
     ["CWE", a.cwe_ids.length ? a.cwe_ids.join(", ") : "—"],
@@ -242,7 +259,7 @@ function Facts({ f }: { f: FindingDetail }) {
       : []),
     ["Published", dateTime(a.published)],
     ["Modified", dateTime(a.modified)],
-    ["Lockfiles", <span key="l" className="font-mono text-xs">{f.evidence.lockfiles.join(", ")}</span>],
+...(f.evidence.installed ? [] : ([["Lockfiles", <span key="l" className="font-mono text-xs">{f.evidence.lockfiles.join(", ")}</span>]] as [string, React.ReactNode][])),
   ];
   return (
     <div className="space-y-4">

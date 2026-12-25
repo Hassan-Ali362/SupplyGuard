@@ -1,4 +1,6 @@
 import uuid
+from collections.abc import Callable
+from typing import BinaryIO
 
 from fastapi import APIRouter, File, Form, Request, UploadFile
 from sqlalchemy import func, select
@@ -18,8 +20,8 @@ from supplyguard.api.schemas import (
 )
 from supplyguard.config import get_settings
 from supplyguard.ingestion.github import parse_github_url
-from supplyguard.ingestion.uploads import store_zip_upload
-from supplyguard.models import Membership, Repository, Scan, SourceType
+from supplyguard.ingestion.uploads import StoredArchive, store_image_upload, store_zip_upload
+from supplyguard.models import Membership, Repository, Scan, SourceType, User
 from supplyguard.monitoring.schedule import last_archive, new_scan, start
 from supplyguard.scanning.scanners import SBOM_FILES
 from supplyguard.security import ratelimit
@@ -123,6 +125,47 @@ def upload_zip(
     file: UploadFile = File(...),
     name: str = Form(...),
 ) -> CreatedOut:
+    return _create_from_upload(
+        request,
+        membership,
+        user,
+        db,
+        name,
+        SourceType.ZIP,
+        lambda org: store_zip_upload(file.file, org),
+    )
+
+
+@router.post("/image/upload", response_model=CreatedOut, status_code=201)
+def upload_image(
+    request: Request,
+    membership: Member,
+    user: CurrentUser,
+    db: DB,
+    file: UploadFile = File(...),
+    name: str = Form(...),
+) -> CreatedOut:
+    """A container image exported with `docker save`."""
+    return _create_from_upload(
+        request,
+        membership,
+        user,
+        db,
+        name,
+        SourceType.IMAGE,
+        lambda org: store_image_upload(file.file, org),
+    )
+
+
+def _create_from_upload(
+    request: Request,
+    membership: Membership,
+    user: User,
+    db: Session,
+    name: str,
+    source: SourceType,
+    store: Callable[[uuid.UUID], StoredArchive],
+) -> CreatedOut:
     ratelimit.hit("scan-create", str(user.id), get_settings().rate_scan_create)
     try:
         name = validate_repo_name(name)
@@ -135,11 +178,11 @@ def upload_zip(
     ):
         raise AppError(409, "name_taken", "A repository with this name already exists")
 
-    archive = store_zip_upload(file.file, membership.organization_id)
+    archive = store(membership.organization_id)
     repo = Repository(
         organization_id=membership.organization_id,
         name=name,
-        source_type=SourceType.ZIP,
+        source_type=source,
         created_by_id=user.id,
     )
     _add_repo(db, repo)
@@ -152,7 +195,7 @@ def upload_zip(
         org_id=repo.organization_id,
         target_type="repository",
         target_id=repo.id,
-        source="zip",
+        source=str(source),
         sha256=archive.sha256,
         bytes=archive.size,
     )
@@ -190,7 +233,7 @@ def rescan(
     ratelimit.hit("scan-create", str(user.id), get_settings().rate_scan_create)
     repo = _get_repo(db, membership, repo_id)
     archive = None
-    if repo.source_type == SourceType.ZIP:
+    if repo.source_type != SourceType.GITHUB:
         archive = last_archive(db, repo)
         if archive is None:
             raise AppError(
@@ -220,13 +263,38 @@ def upload_new_version(
     db: DB,
     file: UploadFile = File(...),
 ) -> ScanBrief:
-    ratelimit.hit("scan-create", str(user.id), get_settings().rate_scan_create)
     repo = _get_repo(db, membership, repo_id)
     if repo.source_type != SourceType.ZIP:
-        raise AppError(
-            409, "wrong_source", "This repository is imported from GitHub; use re-scan instead"
-        )
-    archive = store_zip_upload(file.file, membership.organization_id)
+        raise AppError(409, "wrong_source", "New versions of this repository are not ZIP uploads")
+    return _add_version(request, membership, user, db, repo, store_zip_upload, file)
+
+
+@router.post("/{repo_id}/image/upload", response_model=ScanBrief, status_code=201)
+def upload_new_image(
+    repo_id: uuid.UUID,
+    request: Request,
+    membership: Member,
+    user: CurrentUser,
+    db: DB,
+    file: UploadFile = File(...),
+) -> ScanBrief:
+    repo = _get_repo(db, membership, repo_id)
+    if repo.source_type != SourceType.IMAGE:
+        raise AppError(409, "wrong_source", "This is not a container image")
+    return _add_version(request, membership, user, db, repo, store_image_upload, file)
+
+
+def _add_version(
+    request: Request,
+    membership: Membership,
+    user: User,
+    db: Session,
+    repo: Repository,
+    store: Callable[[BinaryIO, uuid.UUID], StoredArchive],
+    file: UploadFile,
+) -> ScanBrief:
+    ratelimit.hit("scan-create", str(user.id), get_settings().rate_scan_create)
+    archive = store(file.file, membership.organization_id)
     scan = new_scan(db, repo, user, archive)
     audit(
         db,

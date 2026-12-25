@@ -7,12 +7,22 @@ import { bytes } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
 /** Server-enforced limit (SG_MAX_UPLOAD_BYTES). Checked here only for fast feedback. */
-export const MAX_UPLOAD_BYTES = 200 * 1024 * 1024;
+const MAX_UPLOAD_BYTES = 200 * 1024 * 1024;
 
-export function validateZip(file: File): string | null {
-  if (!file.name.toLowerCase().endsWith(".zip")) return "Choose a .zip archive";
+/** Server-enforced limit (SG_MAX_IMAGE_BYTES). */
+const MAX_IMAGE_BYTES = 1024 * 1024 * 1024;
+
+export type UploadKind = "zip" | "image";
+const KINDS = {
+  zip: { extension: ".zip", accept: ".zip,application/zip", limit: MAX_UPLOAD_BYTES, prompt: "Drop a .zip archive" },
+  image: { extension: ".tar", accept: ".tar,application/x-tar", limit: MAX_IMAGE_BYTES, prompt: "Drop an exported image (.tar)" },
+};
+
+export function validateUpload(file: File, kind: UploadKind = "zip"): string | null {
+  const { extension, limit } = KINDS[kind];
+  if (!file.name.toLowerCase().endsWith(extension)) return `Choose a ${extension} file`;
   if (file.size === 0) return "This file is empty";
-  if (file.size > MAX_UPLOAD_BYTES) return `Archives are limited to ${bytes(MAX_UPLOAD_BYTES)}`;
+  if (file.size > limit) return `Files are limited to ${bytes(limit)}`;
   return null;
 }
 
@@ -20,7 +30,9 @@ export function ZipDropzone({
   file,
   onChange,
   disabled,
+  kind = "zip",
 }: {
+  kind?: UploadKind;
   file: File | null;
   onChange: (file: File | null) => void;
   disabled?: boolean;
@@ -75,14 +87,14 @@ export function ZipDropzone({
     >
       <Upload className="size-5 text-muted-foreground" aria-hidden />
       <span className="text-sm">
-        <span className="font-medium">Drop a .zip archive</span>{" "}
+        <span className="font-medium">{KINDS[kind].prompt}</span>{" "}
         <span className="text-muted-foreground">or click to browse</span>
       </span>
-      <span className="text-xs text-subtle">Up to {bytes(MAX_UPLOAD_BYTES)}</span>
+      <span className="text-xs text-subtle">Up to {bytes(KINDS[kind].limit)}</span>
       <input
         ref={input}
         type="file"
-        accept=".zip,application/zip"
+        accept={KINDS[kind].accept}
         className="sr-only"
         tabIndex={-1}
         onChange={(e) => onChange(e.target.files?.[0] ?? null)}

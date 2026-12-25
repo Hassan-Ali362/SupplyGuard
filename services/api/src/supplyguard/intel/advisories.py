@@ -23,6 +23,13 @@ _LABELS = {
     "MEDIUM": "medium",
     "LOW": "low",
 }
+_UBUNTU = {
+    "critical": "critical",
+    "high": "high",
+    "medium": "medium",
+    "low": "low",
+    "negligible": "low",
+}
 _TEXT_LIMIT = 20_000
 
 
@@ -79,10 +86,22 @@ def normalise(record: dict[str, Any]) -> AdvisoryFields:
             break
     score = cvss.base_score(vector) if vector else None
 
+    # Ubuntu rates each flaw for its own packages.
+    ubuntu = next(
+        (
+            _UBUNTU.get(str(e.get("score")).lower())
+            for e in record.get("severity") or []
+            if isinstance(e, dict) and e.get("type") == "Ubuntu"
+        ),
+        None,
+    )
+
     malicious = is_malicious_id(vuln_id, aliases)
     label = _LABELS.get(str(db_specific.get("severity", "")).upper())
     if malicious:
         severity, source = "critical", "malicious-package"
+    elif ubuntu:
+        severity, source = ubuntu, "ubuntu"
     elif label:
         severity, source = label, "advisory-database"
     elif score is not None:
@@ -128,6 +147,9 @@ def notice_kind(record: dict[str, Any], ecosystem: str, name: str) -> str | None
             kind = (entry.get("database_specific") or {}).get("informational")
             if kind in ("unmaintained", "notice"):
                 return kind
+            # Debian: the flaw has no security effect in the packages it ships.
+            if (entry.get("ecosystem_specific") or {}).get("urgency") == "unimportant":
+                return "unimportant"
     return None
 
 
@@ -156,7 +178,7 @@ def match(record: dict[str, Any], ecosystem: str, name: str, version: str) -> Pa
     OSV.dev already matched the version; this recovers the fixed versions from the
     affected entry for this package only (advisories often cover several packages).
     """
-    scheme = semver.SCHEMES[ecosystem]
+    scheme = semver.scheme_for(ecosystem)
     confirmed: bool | None = False
     fixed: set[str] = set()
     ranges: list[str] = []

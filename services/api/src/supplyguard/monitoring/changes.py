@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 from supplyguard.intel.advisories import SEVERITY_RANK
 from supplyguard.models import (
     CodeFinding,
+    ContainerFinding,
     Dependency,
     Finding,
     PackageAssessment,
@@ -37,6 +38,7 @@ class Snapshot:
     suspicious: dict[str, str]  # name@version -> level
     secrets: Counter[tuple[str, str]]  # (path, rule); line numbers move too easily
     code: Counter[tuple[str, str]]
+    containers: Counter[tuple[str, str]]
     policies: dict[str, tuple[str, str]]  # id -> (name, result)
 
     def status(self, part: str) -> str | None:
@@ -85,7 +87,9 @@ def load(db: Session, scan: Scan) -> Snapshot:
         )
     }
 
-    def counted(model: type[SecretFinding] | type[CodeFinding]) -> Counter[tuple[str, str]]:
+    def counted(
+        model: type[SecretFinding | CodeFinding | ContainerFinding],
+    ) -> Counter[tuple[str, str]]:
         rows = db.execute(select(model.path, model.rule_id).where(model.scan_id == scan.id))
         return Counter((path, rule) for path, rule in rows)
 
@@ -101,6 +105,7 @@ def load(db: Session, scan: Scan) -> Snapshot:
         suspicious,
         counted(SecretFinding),
         counted(CodeFinding),
+        counted(ContainerFinding),
         policies,
     )
 
@@ -138,6 +143,8 @@ def compare(old: Snapshot, new: Snapshot) -> dict[str, Any]:
     gaps: list[str] = []
 
     def comparable(part: str, label: str) -> bool:
+        if old.status(part) is None and new.status(part) is None:
+            return False  # not part of this kind of scan
         ok = old.status(part) == "complete" and new.status(part) == "complete"
         if not ok:
             gaps.append(label)
@@ -150,6 +157,7 @@ def compare(old: Snapshot, new: Snapshot) -> dict[str, Any]:
         "suspicious": None,
         "secrets": None,
         "code": None,
+        "containers": None,
     }
     if comparable("vulnerabilities", "vulnerabilities"):
         added = [v for k, v in new.findings.items() if k not in old.findings]
@@ -197,6 +205,11 @@ def compare(old: Snapshot, new: Snapshot) -> dict[str, Any]:
             "new": _places(new.code - old.code),
             "resolved": _places(old.code - new.code),
         }
+    if comparable("containers", "container settings"):
+        out["containers"] = {
+            "new": _places(new.containers - old.containers),
+            "resolved": _places(old.containers - new.containers),
+        }
     out["policies"] = [
         {
             "name": name,
@@ -234,6 +247,8 @@ def counts(change: dict[str, Any]) -> dict[str, int | None]:
         "secrets_resolved": places("secrets", "resolved"),
         "code_new": places("code", "new"),
         "code_resolved": places("code", "resolved"),
+        "containers_new": places("containers", "new"),
+        "containers_resolved": places("containers", "resolved"),
         "policies_changed": len(change["policies"]),
     }
 

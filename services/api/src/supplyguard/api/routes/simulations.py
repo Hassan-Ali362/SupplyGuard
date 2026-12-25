@@ -20,7 +20,15 @@ from supplyguard.ingestion import IngestionError
 from supplyguard.ingestion.zip_safety import Limits, read_texts
 from supplyguard.intel import advisories
 from supplyguard.intel.osv import OSV_ECOSYSTEMS
-from supplyguard.models import Advisory, Dependency, DependencyEdge, Finding, Scan, Simulation
+from supplyguard.models import (
+    Advisory,
+    Dependency,
+    DependencyEdge,
+    Finding,
+    Scan,
+    Simulation,
+    SourceType,
+)
 from supplyguard.scanning import dispatch
 from supplyguard.security import ratelimit
 from supplyguard.simulation import patch, ranges
@@ -127,6 +135,10 @@ def get_registry() -> Registry:
 def _ready_scan(db: Session, org_id: uuid.UUID, scan_id: uuid.UUID) -> Scan:
     scan = _scan_or_404(db, org_id, scan_id)
     summary = scan.summary or {}
+    if scan.repository.source_type == SourceType.IMAGE:
+        raise AppError(
+            409, "not_supported", "Changes to a container image cannot be simulated; rebuild it"
+        )
     if scan.status not in FINISHED or not (summary.get("dependencies") or {}).get("total"):
         raise AppError(409, "not_ready", "This scan has no analysed dependencies to simulate with")
     if (summary.get("vulnerabilities") or {}).get("status") in (None, "unavailable"):

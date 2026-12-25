@@ -60,6 +60,7 @@ class PolicyIn(BaseModel):
         "pinned_versions",
         "secrets",
         "code",
+        "containers",
         "risk_score",
     ]
     config: dict[str, Any] = {}
@@ -217,6 +218,8 @@ def _scan_policies(db: Session, scan: Scan) -> ScanPolicies:
             )
         )
     }
+    if scan.repository.source_type == SourceType.IMAGE:
+        enabled = {i: p for i, p in enabled.items() if policies.RULES[p["rule"]].images}
     judged = {str(r.policy_id): r.policy for r in results if r.policy_id}
     return ScanPolicies(
         verdict=policies.verdict(results),

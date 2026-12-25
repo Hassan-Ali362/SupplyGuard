@@ -62,7 +62,13 @@ ECOSYSTEMS: dict[str, Ecosystem] = {
         ),
         Ecosystem("packagist", "PHP (Composer)", ("composer",)),
         Ecosystem("rubygems", "Ruby (Bundler)", ("bundler",)),
-        Ecosystem("container", "Containers (Dockerfile, Compose)", ("docker", "compose")),
+        Ecosystem(
+            "container",
+            "Containers (Dockerfile, Compose)",
+            ("docker", "compose"),
+            analysis_supported=True,
+            analysed_formats=("Dockerfile, Compose file (settings and base image versions)",),
+        ),
     ]
 }
 

@@ -41,7 +41,7 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
-import { UploadProgress, ZipDropzone, validateZip } from "@/components/zip-dropzone";
+import { UploadProgress, ZipDropzone, validateUpload } from "@/components/zip-dropzone";
 import { ApiError, errorMessage } from "@/lib/api";
 import { dateTime, duration, shortSha, timeAgo } from "@/lib/format";
 import {
@@ -126,10 +126,10 @@ export function RepositoryView({ repoId }: { repoId: string }) {
                 }
               >
                 <RefreshCw aria-hidden />
-                {data.source_type === "github" ? "Re-scan latest commit" : "Re-scan archive"}
+                {data.source_type === "github" ? "Re-scan latest commit" : data.source_type === "image" ? "Re-scan image" : "Re-scan archive"}
               </Button>
             ) : null}
-            {canWrite && data.source_type === "zip" ? <UploadVersionDialog repo={data} /> : null}
+            {canWrite && data.source_type !== "github" ? <UploadVersionDialog repo={data} /> : null}
             {canDelete ? <DeleteDialog repo={data} /> : null}
           </>
         }
@@ -205,6 +205,7 @@ function ScanRow({ scan, github }: { scan: ScanBrief; github: boolean }) {
 }
 
 function UploadVersionDialog({ repo }: { repo: RepositoryDetail }) {
+  const kind = repo.source_type === "image" ? "image" : "zip";
   const router = useRouter();
   const qc = useQueryClient();
   const orgId = useCurrentOrg()?.org.id;
@@ -221,7 +222,7 @@ function UploadVersionDialog({ repo }: { repo: RepositoryDetail }) {
     form.append("file", file);
     try {
       const scan = await uploadWithProgress<ScanBrief>(
-        `/orgs/${orgId}/repositories/${repo.id}/scans/upload`,
+        `/orgs/${orgId}/repositories/${repo.id}/${kind === "image" ? "image" : "scans"}/upload`,
         form,
         setProgress,
       );
@@ -244,14 +245,15 @@ function UploadVersionDialog({ repo }: { repo: RepositoryDetail }) {
         <DialogHeader>
           <DialogTitle>Upload a new version</DialogTitle>
           <DialogDescription>
-            Scans a new archive of {repo.name}. Earlier scans are kept for comparison.
+            Scans a new {kind === "image" ? "export" : "archive"} of {repo.name}. Earlier scans are kept for comparison.
           </DialogDescription>
         </DialogHeader>
         <ZipDropzone
+          kind={kind}
           file={file}
           disabled={progress !== null}
           onChange={(f) => {
-            const problem = f ? validateZip(f) : null;
+            const problem = f ? validateUpload(f, kind) : null;
             setError(problem);
             setFile(f && !problem ? f : null);
           }}

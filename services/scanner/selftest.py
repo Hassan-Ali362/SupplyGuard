@@ -5,11 +5,14 @@
       python3 /opt/scanner/selftest.py
 """
 
+import hashlib
+import io
 import json
 import os
 import random
 import string
 import subprocess
+import tarfile
 import tempfile
 import uuid
 from pathlib import Path
@@ -116,6 +119,51 @@ defined = {
 examples = "".join(file.read_text() for file in tests.iterdir())
 for rule in defined:
     assert f"ruleid: {rule}\n" in examples and f"ok: {rule}\n" in examples, rule
+
+# An exported image: a manifest, its settings and one layer.
+def tar_of(files: dict[str, bytes]) -> bytes:
+    data = io.BytesIO()
+    with tarfile.open(fileobj=data, mode="w") as tar:
+        for name, content in files.items():
+            info = tarfile.TarInfo(name)
+            info.size = len(content)
+            tar.addfile(info, io.BytesIO(content))
+    return data.getvalue()
+
+
+layer = tar_of(
+    {
+        "etc/os-release": b'ID=alpine\nVERSION_ID=3.22.1\nPRETTY_NAME="Alpine Linux v3.22"\n',
+        "lib/apk/db/installed": b"P:libcrypto3\nV:3.5.1-r0\nA:x86_64\no:openssl\n\n",
+    }
+)
+digest = hashlib.sha256(layer).hexdigest()
+settings = {
+    "architecture": "amd64",
+    "os": "linux",
+    "config": {},
+    "rootfs": {"type": "layers", "diff_ids": [f"sha256:{digest}"]},
+}
+manifest = [{"Config": "c.json", "RepoTags": ["acme/app:1"], "Layers": ["l.tar"]}]
+(src.parent / "image.tar").write_bytes(
+    tar_of(
+        {
+            "manifest.json": json.dumps(manifest).encode(),
+            "c.json": json.dumps(settings).encode(),
+            "l.tar": layer,
+        }
+    )
+)
+result, out = run("syft-image")
+assert result["status"] == "ok", result
+found = {
+    c["name"]: c
+    for c in json.loads((out / "cyclonedx.json").read_text())["components"]
+    if c["type"] != "file"
+}
+assert "upstream=openssl" in found["libcrypto3"]["purl"], found
+assert "distro=alpine-3.22" in found["libcrypto3"]["purl"], found
+assert not (runner.JOBS / "tmp").exists()
 
 assert run("gitleaks", "../../etc")[0]["reason"] == "invalid_request"
 assert run("gitleaks", str(uuid.uuid4()))[0]["reason"] == "source_missing"

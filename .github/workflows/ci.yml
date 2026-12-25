@@ -40,7 +40,7 @@ jobs:
         with:
           python-version: "3.13"
           cache: pip
-      - run: pip install ".[dev]"
+      - run: pip install -c constraints.txt ".[dev]"
       - name: Lint
         run: |
           ruff check src tests migrations

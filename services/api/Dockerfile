@@ -9,10 +9,16 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 RUN groupadd --system --gid 10001 app && useradd --system --uid 10001 --gid app --no-create-home app
 
 WORKDIR /app
-COPY pyproject.toml ./
-COPY src ./src
+# Dependencies first, at pinned versions, so a source change does not install them again.
+COPY pyproject.toml constraints.txt ./
 ARG INSTALL_DEV=false
-RUN if [ "$INSTALL_DEV" = "true" ]; then pip install ".[dev]"; else pip install .; fi
+RUN mkdir -p src/supplyguard && touch src/supplyguard/__init__.py \
+    && pip install -c constraints.txt "setuptools>=75" \
+    && if [ "$INSTALL_DEV" = "true" ]; then pip install -c constraints.txt ".[dev]"; \
+       else pip install -c constraints.txt .; fi \
+    && pip uninstall -y supplyguard
+COPY src ./src
+RUN pip install --no-deps --no-index --no-build-isolation .
 
 COPY alembic.ini ./
 COPY migrations ./migrations

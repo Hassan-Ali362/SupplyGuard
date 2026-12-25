@@ -33,7 +33,7 @@ build-backend = "setuptools.build_meta"
 where = ["src"]
 
 [tool.setuptools.package-data]
-"supplyguard.intel" = ["popular/*.txt"]
+"supplyguard.intel" = ["popular/*.txt", "eol.json"]
 
 [tool.ruff]
 line-length = 100

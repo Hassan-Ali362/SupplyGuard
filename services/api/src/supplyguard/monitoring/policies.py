@@ -16,6 +16,7 @@ from sqlalchemy.orm import Session
 from supplyguard.licensing import decide
 from supplyguard.models import (
     CodeFinding,
+    ContainerFinding,
     Dependency,
     Finding,
     LicensePolicy,
@@ -25,6 +26,7 @@ from supplyguard.models import (
     SbomComponent,
     Scan,
     SecretFinding,
+    SourceType,
 )
 
 _EVIDENCE = 50
@@ -67,6 +69,10 @@ class SecretsConfig(_Config):
 
 
 class CodeConfig(_Config):
+    severities: list[Literal["high", "medium", "low"]] = Field(min_length=1, max_length=3)
+
+
+class ContainerConfig(_Config):
     severities: list[Literal["high", "medium", "low"]] = Field(min_length=1, max_length=3)
 
 
@@ -114,6 +120,8 @@ def _coverage(scan: Scan) -> list[str]:
         gaps.append(f"{n} manifest file(s) have no analysable lockfile")
     if deps.get("unpinned"):
         gaps.append("some requirements have no exact version")
+    if deps.get("not_checked"):
+        gaps.append(f"{sum(deps['not_checked'].values())} packages are of a type without support")
     return gaps
 
 
@@ -272,6 +280,25 @@ def _code(db: Session, scan: Scan, cfg: CodeConfig) -> Outcome:
     )
 
 
+def _containers(db: Session, scan: Scan, cfg: ContainerConfig) -> Outcome:
+    found = [
+        f"{c.path}{f':{c.line}' if c.line else ''} {c.title} ({c.severity})"
+        for c in db.scalars(
+            select(ContainerFinding)
+            .where(
+                ContainerFinding.scan_id == scan.id, ContainerFinding.severity.in_(cfg.severities)
+            )
+            .order_by(ContainerFinding.path, ContainerFinding.line)
+        )
+    ]
+    return Outcome(
+        found,
+        _n(len(found), "risky container setting") + f" of {' or '.join(cfg.severities)} severity",
+        "Follow the fix given with each finding.",
+        _gap(scan, "containers", "The container check"),
+    )
+
+
 def _risk(_db: Session, scan: Scan, cfg: RiskConfig) -> Outcome:
     risk = _part(scan, "risk")
     if scan.risk_score is None:
@@ -290,16 +317,20 @@ class Rule:
     title: str
     config: type[_Config]
     check: Callable[[Session, Scan, Any], Outcome]
+    # Whether it can say something about a container image, which has no source code,
+    # lockfiles or risk score.
+    images: bool = False
 
 
 RULES: dict[str, Rule] = {
-    "vulnerabilities": Rule("Vulnerability severity", VulnerabilityConfig, _vulnerabilities),
-    "malicious_packages": Rule("Malicious packages", MaliciousConfig, _malicious),
-    "licenses": Rule("Licences", LicenseConfig, _licenses),
-    "packages": Rule("Approved packages", PackagesConfig, _packages),
+    "vulnerabilities": Rule("Vulnerability severity", VulnerabilityConfig, _vulnerabilities, True),
+    "malicious_packages": Rule("Malicious packages", MaliciousConfig, _malicious, True),
+    "licenses": Rule("Licences", LicenseConfig, _licenses, True),
+    "packages": Rule("Approved packages", PackagesConfig, _packages, True),
     "pinned_versions": Rule("Pinned versions", PinnedConfig, _pinned),
     "secrets": Rule("Exposed secrets", SecretsConfig, _secrets),
     "code": Rule("Code weaknesses", CodeConfig, _code),
+    "containers": Rule("Container settings", ContainerConfig, _containers, True),
     "risk_score": Rule("Risk score limit", RiskConfig, _risk),
 }
 
@@ -384,6 +415,8 @@ def evaluate(db: Session, scan: Scan) -> list[PolicyResult]:
         .where(Policy.organization_id == scan.organization_id, Policy.enabled.is_(True))
         .order_by(Policy.created_at, Policy.name)
     ).all()
+    if scan.repository.source_type == SourceType.IMAGE:
+        policies = [p for p in policies if RULES[p.rule].images]
     db.execute(
         delete(PolicyResult).where(
             PolicyResult.scan_id == scan.id, PolicyResult.policy_id.is_not(None)

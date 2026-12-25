@@ -14,7 +14,7 @@ from supplyguard.models.repos import (
     ScanStatus,
     SourceType,
 )
-from supplyguard.models.scanners import CodeFinding, SbomComponent, SecretFinding
+from supplyguard.models.scanners import CodeFinding, ContainerFinding, SbomComponent, SecretFinding
 from supplyguard.models.simulation import Simulation
 
 __all__ = [
@@ -27,6 +27,7 @@ __all__ = [
     "AuditLog",
     "Base",
     "CodeFinding",
+    "ContainerFinding",
     "Dependency",
     "DependencyEdge",
     "Finding",
