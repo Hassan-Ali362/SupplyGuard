@@ -224,12 +224,20 @@ function StageTrack({ scan }: { scan: ScanDetail }) {
   const stages = STAGES.filter(
     ({ id }) => (!finished(scan.status) && (!isImage(scan) || IMAGE_STAGES.includes(id))) || scan.events.some((e) => e.stage === id),
   );
+  // The last stage fills what is left of its row, in the two-column and the four-column layout.
+  const lastSpan = cn(
+    stages.length % 2 === 1 && "col-span-2",
+    ["", "md:col-span-4", "md:col-span-3", "md:col-span-2"][stages.length % 4],
+  );
   return (
     <ol className="grid grid-cols-2 gap-px overflow-hidden rounded-lg border bg-border md:grid-cols-4">
       {stages.map(({ id, label, detail }, i) => {
         const { state, ms } = states[id];
         return (
-          <li key={id} className="flex items-start gap-3 bg-surface px-4 py-3.5">
+          <li
+            key={id}
+            className={cn("flex items-start gap-3 bg-surface px-4 py-3.5", i === stages.length - 1 && lastSpan)}
+          >
             <StageIcon state={state} index={i + 1} />
             <div className="min-w-0">
               <p className={cn("text-sm font-medium", state === "pending" && "text-muted-foreground")}>
