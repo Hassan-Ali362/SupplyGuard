@@ -4,7 +4,7 @@ A software supply chain security analyzer. It ingests a repository (ZIP upload o
 GitHub URL), takes an immutable snapshot of it, and analyses what the software is built
 from and what that exposes it to.
 
-> **Status: phases 0–6.** Ingestion, scan orchestration, authentication and tenant
+> **Status: phases 0–7.** Ingestion, scan orchestration, authentication and tenant
 > isolation, and **npm-family, Python, Go and Rust dependency analysis against OSV.dev** work end to end.
 > Other ecosystems are detected but not yet analysed, and the UI says so. No finding is
 > ever shown that a real advisory source did not produce. See [Roadmap](#roadmap).
@@ -31,6 +31,8 @@ from and what that exposes it to.
 | Attack graph | Interactive React Flow graph of every path from the project to each vulnerable package. It is laid out by dependency depth (very large graphs are cut to shortest paths, and say so), can include or hide dev-only packages, and lists each package's advisories. |
 | Vulnerabilities & malicious packages | Every registry package checked against OSV.dev (GHSA, OpenSSF malicious packages and more). Severity comes from the advisory's own rating, else its CVSS v3 vector, else "unknown". Fixed versions, affected ranges, dependency paths and deterministic remediation text per finding. If OSV.dev is unreachable the scan is marked **partial**, never clean. |
 | Package trust | npm and PyPI metadata checked for signs of malice: names resembling well-known packages, suspicious install scripts, new publishers, removed versions, inflated version numbers and more, documented in [docs/package-trust.md](docs/package-trust.md). Five levels with evidence and confidence; only a published advisory makes a package "confirmed malicious". Go and Rust packages are checked for malicious-package advisories, Rust also for similar names. Code inside packages is not examined. |
+| AI analyst (optional) | Explains a scan, a finding, the score or a what-if result, and answers questions, using only the recorded facts, which are listed with each answer. Works with Groq or any server that speaks the OpenAI chat format; off until you set `SG_LLM_PROVIDER` in `.env`. Advisory ids, versions and references that are not in the scan are removed from answers and reported; the reasoning itself cannot be checked. It never sees secret values or source code and cannot change findings or the score. So far tested against a stand-in server, not a live model. |
+| Report | Markdown report of a scan, written from the database without AI. An AI commentary can be added and is marked as such. |
 | Detection | Manifests, lockfiles and container files for npm/pnpm/Yarn/Bun, Python (pip/Poetry/uv/Pipenv/PDM), Maven/Gradle, NuGet, Go, Cargo, Composer, Bundler, Docker/Compose; language breakdown; manifests lacking a lockfile are flagged. Detection is **not** analysis. |
 | History | Every scan is kept; re-scan a GitHub repo (fresh fetch) or a ZIP repo (stored archive, or upload a new version). |
 
@@ -105,8 +107,8 @@ docs/                architecture and security notes
 | 4c | Go and Rust dependencies, licence policies, SBOM comparison between scans | ✅ |
 | 5 | What-If simulation (remove / upgrade / replace / parent update / resolve criticals), remediation patches | ✅ |
 | 6 | Malicious-package intelligence | ✅ |
-| 7 | AI Security Analyst (provider-independent; Groq adapter first) | next |
-| 8 | Policies, monitoring, webhooks, posture timeline, container scanning | |
+| 7 | AI Security Analyst (provider-independent; Groq adapter first), Markdown report | ✅ |
+| 8 | Policies, monitoring, webhooks, posture timeline, container scanning | next |
 | 9 | Hardening, performance, deployment | |
 
 An ecosystem is listed as *analysed* only once its parser and vulnerability integration

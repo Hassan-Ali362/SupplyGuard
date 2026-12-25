@@ -116,12 +116,20 @@ function Remediation({ f }: { f: FindingDetail }) {
       title="Remediation"
       description="Suggested by fixed rules from the advisory data. Nothing is changed automatically."
       actions={
-        <Link
-          href={`/scans/${f.scan_id}/what-if?package=${f.dependency_id}`}
-          className="shrink-0 text-xs text-signal hover:underline"
-        >
-          Simulate a fix
-        </Link>
+        <span className="flex shrink-0 gap-4 text-xs">
+          <Link
+            href={`/scans/${f.scan_id}/analyst?finding=${f.id}`}
+            className="text-signal hover:underline"
+          >
+            Ask the AI analyst
+          </Link>
+          <Link
+            href={`/scans/${f.scan_id}/what-if?package=${f.dependency_id}`}
+            className="text-signal hover:underline"
+          >
+            Simulate a fix
+          </Link>
+        </span>
       }
     >
       <Panel className="space-y-3 p-4">

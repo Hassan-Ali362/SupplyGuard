@@ -76,6 +76,21 @@ Advisory summaries, details and references come from public databases and are tr
 untrusted: rendered as plain text (never HTML or Markdown), references limited to
 well-formed `http(s)` URLs opened with `rel="noopener noreferrer nofollow"`.
 
+## AI analyst
+
+* Off by default. When on, scan facts and the question go to the configured provider; the
+  page names the provider, host and model before anything is sent. Secret values are never
+  stored, so never sent; matched code lines are left out as well. File paths and private
+  package names are sent.
+* Prompt injection: advisory, package and file text can contain instructions. It is
+  shortened, stripped of control characters and delimited as data, and the model is told to
+  ignore instructions in it. That is not a guarantee. The damage is limited by design: the
+  model has no tools, cannot write to findings, scores or policies, and its output is shown
+  without links, images or HTML, also in the downloaded report.
+* The API key is read from the environment by the API container only, is never logged, and
+  provider error texts are not passed on.
+* Questions are limited per user (40 an hour) and recorded in the audit log without their text.
+
 ## Lockfiles
 
 Lockfiles are parsed as data (JSON, `yaml` safe loader, a hand-written Yarn v1 reader),

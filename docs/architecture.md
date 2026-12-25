@@ -83,6 +83,21 @@ Linux and CPython 3.13; Cargo features are not resolved; flat lockfiles do not r
 brings a package in. The patch (`simulation/patch.py`) edits text and is checked by parsing
 the file again; lockfiles are left to the package manager.
 
+## AI analyst
+
+`POST …/scans/{id}/analyst` runs in the API process (`analyst/`):
+
+1. `evidence.py` turns stored results into numbered facts, chosen by fixed rules and by the
+   packages and advisories the question names, up to `SG_LLM_EVIDENCE_CHARS`. Facts that do
+   not fit are counted and the answer says so.
+2. `service.py` sends the rules, the facts and the task to the provider (`provider.py`, one
+   adapter for the OpenAI chat format). The model has no tools.
+3. `check.py` compares advisory ids, versions and citations in the answer with the facts. If
+   one is unknown the model gets one more try; what is still unknown is cut out and reported.
+4. The answer is stored with its facts, the check result and the model name.
+
+`GET …/scans/{id}/report.md` is built from the database alone.
+
 ## Data model (current)
 
 ```
@@ -94,6 +109,7 @@ users ─< memberships >─ organizations ─< repositories ─< scans ─< scan
                                                             ├──< sbom_components
                                                             ├──< simulations
                                                             ├──< package_assessments
+                                                            ├──< analyst_answers
                                                             └──< findings >── advisories (global)
 ```
 

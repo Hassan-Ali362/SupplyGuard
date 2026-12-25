@@ -1,7 +1,7 @@
 from functools import lru_cache
 from pathlib import Path
 
-from pydantic import Field
+from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -55,10 +55,20 @@ class Settings(BaseSettings):
     # Lockfiles larger than this are reported and skipped rather than parsed.
     max_lockfile_bytes: int = 50 * 1024 * 1024
 
+    # AI analyst. Off until a provider is chosen; see .env.example.
+    llm_provider: str = ""  # "" (off) | groq | openai_compatible
+    llm_api_key: SecretStr | None = None
+    llm_model: str | None = None
+    llm_base_url: str | None = None
+    llm_timeout_seconds: float = 60.0
+    # Size of the scan facts sent with a question. About 4 characters are one token.
+    llm_evidence_chars: int = 12_000
+
     # Rate limits: (requests, window seconds)
     rate_login: tuple[int, int] = (10, 300)
     rate_register: tuple[int, int] = (5, 3600)
     rate_scan_create: tuple[int, int] = (30, 3600)
+    rate_analyst: tuple[int, int] = (40, 3600)
     rate_simulation: tuple[int, int] = (60, 3600)
     rate_registry_lookup: tuple[int, int] = (300, 3600)
 

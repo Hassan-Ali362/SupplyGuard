@@ -7,6 +7,7 @@ from sqlalchemy import text
 
 from supplyguard.api.errors import install_error_handlers
 from supplyguard.api.routes import (
+    analyst,
     auth,
     compare,
     findings,
@@ -82,6 +83,7 @@ def create_app() -> FastAPI:
         compare.router,
         simulations.router,
         packages.router,
+        analyst.router,
     ):
         app.include_router(router, prefix="/api/v1")
 

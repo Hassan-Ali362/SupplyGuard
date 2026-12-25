@@ -608,3 +608,48 @@ export interface PackageAssessmentPage {
   items: PackageAssessment[];
   total: number;
 }
+
+export interface AnalystStatus {
+  configured: boolean;
+  reason: string | null;
+  provider: string | null;
+  host: string | null;
+  model: string | null;
+}
+
+export type AnalystKind =
+  | "question"
+  | "summary"
+  | "priorities"
+  | "score"
+  | "finding"
+  | "simulation"
+  | "report";
+
+export interface AnalystRequest {
+  kind: AnalystKind;
+  question?: string;
+  finding_id?: string;
+  simulation_id?: string;
+}
+
+export interface AnalystAnswer {
+  id: string;
+  scan_id: string;
+  kind: AnalystKind;
+  question: string;
+  answer: string;
+  evidence: { id: string; kind: string; title: string; data: Record<string, unknown> }[];
+  checks: {
+    ok: boolean;
+    retried?: boolean;
+    unknown_ids: string[];
+    unknown_versions: string[];
+    unknown_citations: string[];
+    left_out: number;
+  };
+  provider: string;
+  model: string;
+  truncated: boolean;
+  created_at: string;
+}

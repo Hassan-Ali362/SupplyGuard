@@ -82,6 +82,10 @@ services:
     <<: *backend
     restart: unless-stopped
     command: ["celery", "-A", "supplyguard.worker", "worker", "--loglevel=INFO", "--concurrency=2", "--max-tasks-per-child=20"]
+    environment:
+      SG_DATABASE_URL: postgresql+psycopg://supplyguard:${POSTGRES_PASSWORD:-supplyguard}@postgres:5432/supplyguard
+      SG_REDIS_URL: redis://redis:6379/0
+      SG_LLM_API_KEY: ""  # only the API asks the model; keep the key away from untrusted input
     volumes:
       - storage:/data/storage
       - workspaces:/data/workspaces

@@ -158,12 +158,20 @@ export function WhatIfView({
         ) : simulation.data.status === "failed" || !simulation.data.result ? (
           <ErrorState message={simulation.data.error ?? "The simulation failed"} />
         ) : (
-          <SimulationReport
-            key={simulation.data.id}
-            id={simulation.data.id}
-            result={simulation.data.result}
-            title={simulation.data.changes.map(describe).join("; ")}
-          />
+          <div className="space-y-2">
+            <SimulationReport
+              key={simulation.data.id}
+              id={simulation.data.id}
+              result={simulation.data.result}
+              title={simulation.data.changes.map(describe).join("; ")}
+            />
+            <Link
+              href={`/scans/${scanId}/analyst?simulation=${simulation.data.id}`}
+              className="text-xs text-signal hover:underline"
+            >
+              Ask the AI analyst about this result
+            </Link>
+          </div>
         )
       ) : null}
 

@@ -5,6 +5,9 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ApiError, api } from "@/lib/api";
 import { useOrgStore } from "@/lib/org-store";
 import type {
+  AnalystAnswer,
+  AnalystRequest,
+  AnalystStatus,
   AttackGraph,
   ChangeOptions,
   CodeFindingPage,
@@ -203,6 +206,35 @@ export function useRunSimulation(org: string | null, scanId: string) {
       }),
     onSuccess: () =>
       qc.invalidateQueries({ queryKey: ["org", org ?? "", "scan", scanId, "simulations"] }),
+  });
+}
+
+export function useAnalystStatus() {
+  return useQuery({
+    queryKey: ["analyst-status"] as const,
+    queryFn: () => api<AnalystStatus>("/meta/analyst"),
+    staleTime: 60_000,
+  });
+}
+
+export function useAnalystAnswers(org: string | null, scanId: string) {
+  return useQuery({
+    queryKey: ["org", org ?? "", "scan", scanId, "analyst"] as const,
+    queryFn: () => api<AnalystAnswer[]>(`/orgs/${org}/scans/${scanId}/analyst`),
+    enabled: !!org,
+  });
+}
+
+export function useAskAnalyst(org: string | null, scanId: string) {
+  const qc = useQueryClient();
+  const key = ["org", org ?? "", "scan", scanId, "analyst"];
+  return useMutation({
+    mutationFn: (json: AnalystRequest) =>
+      api<AnalystAnswer>(`/orgs/${org}/scans/${scanId}/analyst`, { method: "POST", json }),
+    onSuccess: (answer) => {
+      qc.setQueryData<AnalystAnswer[]>(key, (old) => [answer, ...(old ?? [])]);
+      return qc.invalidateQueries({ queryKey: key });
+    },
   });
 }
 

@@ -131,6 +131,11 @@ export function ScanView({ scanId }: { scanId: string }) {
                 <Link href={`/scans/${data.id}/what-if`}>What if…</Link>
               </Button>
             ) : null}
+            {finished(data.status) ? (
+              <Button asChild variant="outline" size="sm">
+                <Link href={`/scans/${data.id}/analyst`}>Explain and report</Link>
+              </Button>
+            ) : null}
           </>
         }
       />
