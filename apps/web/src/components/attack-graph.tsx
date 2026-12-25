@@ -27,6 +27,7 @@ import { cn } from "@/lib/utils";
 
 const COL = 250;
 const ROW = 58;
+const NODE = { width: 210, height: 40 };
 
 const WORST_COLOR: Record<string, string> = {
   malicious: "var(--sev-critical)",
@@ -94,6 +95,9 @@ function layout(graph: { nodes: GraphNode[]; edges: GraphEdge[] }, selectedId: s
         type: "pkg",
         position: { x: layer * COL, y: offset + i * ROW },
         data: { pkg, selected: pkg.id === selectedId },
+        // Nodes are never measured into state here, and the overview map skips nodes of unknown size.
+        initialWidth: NODE.width,
+        initialHeight: NODE.height,
         draggable: false,
       }),
     );
@@ -146,7 +150,7 @@ export function GraphCanvas({
         zoomable
         nodeColor={(n) => {
           const pkg = (n.data as PkgNode["data"]).pkg;
-          return pkg.worst ? WORST_COLOR[pkg.worst] : pkg.kind === "root" ? "var(--signal)" : "var(--muted)";
+          return pkg.worst ? WORST_COLOR[pkg.worst] : pkg.kind === "root" ? "var(--signal)" : "var(--subtle)";
         }}
         maskColor="color-mix(in oklab, var(--background) 70%, transparent)"
         style={{ background: "var(--surface)" }}
