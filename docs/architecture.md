@@ -48,8 +48,8 @@ instead, strips hop-by-hop headers, and reads the API address at runtime.
    extraction into a per-scan workspace) → `detect` (manifests, lockfiles, languages) →
    `secrets` (Gitleaks) → `code` (Semgrep, bundled rules) → `containers` (Dockerfiles and
    Compose files, see below) → `sbom` (Syft; documents stored under `sboms/<org>/<scan>/`) →
-   `dependencies` (lockfiles parsed into one deduplicated graph per scan; nothing is
-   installed or executed) → `vulnerabilities` (registry packages checked against OSV.dev;
+   `dependencies` (lockfiles parsed into one deduplicated graph per scan; `pom.xml` files are
+   resolved with POMs from Maven Central, see `deps/maven.py`; nothing is installed or executed) → `vulnerabilities` (registry packages checked against OSV.dev;
    advisories cached globally, findings stored per scan) → `packages` (registry metadata
    judged for signs of malice, see [package-trust.md](package-trust.md)) → `score`.
    Each stage writes `started`/`completed` events with durations; failures write an

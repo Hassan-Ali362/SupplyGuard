@@ -41,6 +41,11 @@ Python packages, and `api.npmjs.org` for the downloads of the few whose name res
 well-known one. The answers are cached for a day. Package metadata is untrusted text: it is
 length-limited, matched against patterns and shown as plain text, never run.
 
+A scan with `pom.xml` files reads the POM files of their dependencies from
+`repo1.maven.org`, at most 10,000 and for at most three minutes, cached for a week. Only the
+fixed host is asked: repositories named in a POM are ignored. XML with a DOCTYPE is refused,
+which rules out entity expansion.
+
 Names and versions reach a suggested command only if they match a strict pattern, since
 people copy those commands into a shell.
 
@@ -116,7 +121,8 @@ with size caps. Packages resolved from git, tarball URLs or local paths are kept
 graph but never looked up, since a registry advisory says nothing about them.
 
 Python, Go and Rust files are parsed the same way (TOML, JSON, hand-written readers for
-requirements files and `go.mod`).
+requirements files, `go.mod`, `Gemfile.lock`, `mix.lock` and `gradle.lockfile`). Manifests that
+are programs (`Gemfile`, `mix.exs`, `build.gradle`, `Package.swift`) are searched as text, never run.
 `-r`/`-c` includes are followed only inside the extracted source tree, URLs in requirements
 files are never fetched, and credentials in them are stripped before anything is stored.
 Registry package names and versions are sent to OSV.dev; that includes the names of

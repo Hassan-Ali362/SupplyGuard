@@ -42,4 +42,4 @@ without a wheel are shown for information and carry no points.
 * The history of a package is read only if it has an install script, a similar name, an odd
   version number or an outside dependency, so a changed publisher is not noticed otherwise.
 * PyPI does not publish who uploaded a version, so publisher changes cover npm only.
-* Go and Rust packages are checked for advisories, and Rust ones for similar names.
+* Packages of all other ecosystems are checked for advisories, and Rust ones for similar names.

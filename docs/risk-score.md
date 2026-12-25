@@ -63,7 +63,7 @@ The score does not cover:
 - source code weaknesses (SAST);
 - licences;
 - container images;
-- ecosystems other than npm (npm, pnpm, Yarn v1), Python, Go and Rust.
+- languages without a supported lockfile or advisory source (for example C and C++).
 
 Every stored score lists these gaps in `not_covered`, and the UI shows them next to the
 score.
