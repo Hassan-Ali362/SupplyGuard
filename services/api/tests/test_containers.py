@@ -223,6 +223,29 @@ def test_image_package_versions() -> None:
     assert skipped == {"golang": 1}
 
 
+def test_image_packages_of_other_languages() -> None:
+    def component(kind: str, name: str, version: str) -> SbomComponent:
+        purl = f"pkg:{kind}/{name}@{version}"
+        return SbomComponent(
+            name=name, version=version, kind="library", package_type=kind, purl=purl, locations=[]
+        )
+
+    found, skipped = image_packages(
+        [
+            component("gem", "rack", "2.2.3"),
+            component("composer", "symfony/http-kernel", "v5.4.0"),
+            component("nuget", "Newtonsoft.Json", "12.0.3"),
+            component("maven", "log4j-core", "2.14.1"),  # Syft only guesses the group
+        ]
+    )
+    assert set(found) == {
+        ("rubygems", "rack", "2.2.3"),
+        ("packagist", "symfony/http-kernel", "v5.4.0"),
+        ("nuget", "Newtonsoft.Json", "12.0.3"),
+    }
+    assert skipped == {"maven": 1}
+
+
 DISTRO = "arch=amd64&distro=debian-12"
 IMAGE_COMPONENTS = [
     {"type": "operating-system", "name": "debian", "version": "12"},

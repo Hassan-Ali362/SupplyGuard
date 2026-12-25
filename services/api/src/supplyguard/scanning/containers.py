@@ -542,7 +542,15 @@ def check_image_settings(db: Session, scan: Scan, archive: Path) -> None:
     _event(db, scan, "containers", f"Image settings checked: {len(hits)} risky settings")
 
 
-_TYPES = {"npm": "npm", "pypi": "pypi", "golang": "go", "cargo": "cargo"}
+_TYPES = {
+    "npm": "npm",
+    "pypi": "pypi",
+    "golang": "go",
+    "cargo": "cargo",
+    "nuget": "nuget",
+    "gem": "rubygems",
+    "composer": "packagist",
+}
 
 
 @dataclass
