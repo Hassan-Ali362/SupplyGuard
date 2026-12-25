@@ -135,15 +135,24 @@ class PackageMatch:
 
 
 # Databases whose records OSV.dev also publishes as a GitHub advisory for the same flaw.
-_COPIES = ("PYSEC-", "GO-", "RUSTSEC-")
+_COPIES = ("PYSEC-", "GO-", "RUSTSEC-", "EEF-")
+
+
+def _same_package(entry: dict[str, Any], ecosystem: str, name: str) -> bool:
+    pkg = entry.get("package") or {}
+    listed = str(pkg.get("name"))
+    if ecosystem == "PyPI":
+        listed = canonicalize_name(listed)
+    elif ecosystem in ("NuGet", "Packagist", "SwiftURL"):  # these ignore case
+        listed, name = listed.lower(), name.lower()
+    return pkg.get("ecosystem") == ecosystem and listed == name
 
 
 def notice_kind(record: dict[str, Any], ecosystem: str, name: str) -> str | None:
     """RustSec also publishes notices that are not vulnerabilities, such as "this crate is
     unmaintained". "unsound" is not one of them: it describes a memory-safety flaw."""
     for entry in record.get("affected") or []:
-        pkg = (entry or {}).get("package") or {}
-        if pkg.get("ecosystem") == ecosystem and pkg.get("name") == name:
+        if entry and _same_package(entry, ecosystem, name):
             kind = (entry.get("database_specific") or {}).get("informational")
             if kind in ("unmaintained", "notice"):
                 return kind
@@ -156,8 +165,8 @@ def notice_kind(record: dict[str, Any], ecosystem: str, name: str) -> str | None
 def merge_duplicates(records: dict[str, list[str]]) -> dict[str, list[str]]:
     """Given {advisory id: aliases} for one package, return {id to report: merged ids}.
 
-    OSV.dev publishes most Python, Go and Rust advisories twice: as a GHSA record and as a
-    PYSEC, GO or RUSTSEC one that usually has no severity. The latter is folded into the
+    OSV.dev publishes many Python, Go, Rust and Elixir advisories twice: as a GHSA record and
+    as a PYSEC, GO, RUSTSEC or EEF one that usually has no severity. The latter is folded into the
     record it is an alias of."""
     kept = {i: [] for i in records if not i.startswith(_COPIES)}
     for vuln_id, aliases in records.items():
@@ -183,11 +192,7 @@ def match(record: dict[str, Any], ecosystem: str, name: str, version: str) -> Pa
     fixed: set[str] = set()
     ranges: list[str] = []
     for entry in record.get("affected") or []:
-        pkg = (entry or {}).get("package") or {}
-        listed = str(pkg.get("name"))
-        if ecosystem == "PyPI":
-            listed = canonicalize_name(listed)
-        if pkg.get("ecosystem") != ecosystem or listed != name:
+        if not entry or not _same_package(entry, ecosystem, name):
             continue
         result = semver.evaluate(entry, version, scheme)
         if result.affected:
@@ -209,6 +214,14 @@ _FILES = {
     "pip": ("the requirements file", "reinstall"),
     "go": ("go.mod", "run `go mod tidy`"),
     "cargo": ("Cargo.toml", "run `cargo update`"),
+    "maven": ("pom.xml", "rebuild"),
+    "gradle": ("the Gradle build file", "run `gradle dependencies --write-locks`"),
+    "nuget": ("the project file", "run `dotnet restore --force-evaluate`"),
+    "composer": ("composer.json", "run `composer update {name} --with-dependencies`"),
+    "bundler": ("the Gemfile", "run `bundle update {name}`"),
+    "pub": ("pubspec.yaml", "run `dart pub upgrade {name}`"),
+    "mix": ("mix.exs", "run `mix deps.update {name}`"),
+    "swiftpm": ("Package.swift", "run `swift package update`"),
 }
 
 
@@ -225,6 +238,14 @@ def _override(tool: str, name: str, fixed: str) -> str | None:
         "pip": f"pin {name}=={fixed} in the requirements file",
         "go": f"run `go get {name}@{fixed}` and `go mod tidy`",
         "cargo": f"run `cargo update -p {name} --precise {fixed}`, if the version ranges allow it",
+        "bun": f'pin it with "overrides": {{ "{name}": "{fixed}" }} in package.json',
+        "maven": f"set {name} to {fixed} under <dependencyManagement> in pom.xml",
+        "gradle": f'add a dependency constraint for "{name}:{fixed}" to the build file',
+        "nuget": f"add {name} {fixed} to the project file as a direct reference",
+        "composer": f"run `composer update {name}`, if the version ranges allow {fixed}",
+        "bundler": f"run `bundle update {name} --conservative`, if the ranges allow {fixed}",
+        "pub": f"set {name}: {fixed} under dependency_overrides in pubspec.yaml",
+        "mix": f"run `mix deps.update {name}`, if the version ranges allow {fixed}",
     }.get(tool)
 
 
@@ -284,7 +305,8 @@ def remediation(
             "target_version": target,
             "summary": f"Upgrade {name} from {version} to {target} or later.",
             "steps": [
-                f"Update {name} to {target} or later in {_FILES[tool][0]}, then {_FILES[tool][1]}."
+                f"Update {name} to {target} or later in {_FILES[tool][0]}, "
+                f"then {_FILES[tool][1].replace('{name}', name)}."
                 if tool in _FILES
                 else f"Update {name} to {target} or later in package.json and the lockfile."
             ],

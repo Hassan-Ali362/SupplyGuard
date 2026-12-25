@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from functools import total_ordering
 from typing import Any
 
-from supplyguard.intel import distro, pep440
+from supplyguard.intel import distro, pep440, versions
 
 _SEMVER = re.compile(
     r"^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)"
@@ -60,9 +60,16 @@ NPM = Scheme(parse, _ZERO)
 SCHEMES = {
     "npm": NPM,
     "PyPI": Scheme(pep440.parse, pep440.ZERO),
-    # Both use Semantic Versioning; Go writes a leading "v", which parse() accepts.
+    # These use Semantic Versioning; Go writes a leading "v", which parse() accepts.
     "Go": NPM,
     "crates.io": NPM,
+    "Pub": NPM,
+    "Hex": NPM,
+    "SwiftURL": NPM,
+    "Maven": Scheme(versions.parse_maven, versions.MAVEN_ZERO),
+    "NuGet": Scheme(versions.parse_nuget, versions.NUGET_ZERO),
+    "Packagist": Scheme(versions.parse_composer, versions.COMPOSER_ZERO),
+    "RubyGems": Scheme(versions.parse_gem, versions.GEM_ZERO),
 }
 
 

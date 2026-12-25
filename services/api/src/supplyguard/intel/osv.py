@@ -17,7 +17,19 @@ from supplyguard.config import get_settings
 from supplyguard.logging import log
 
 # Ecosystem ids used by SupplyGuard → OSV ecosystem names.
-OSV_ECOSYSTEMS = {"npm": "npm", "pypi": "PyPI", "go": "Go", "cargo": "crates.io"}
+OSV_ECOSYSTEMS = {
+    "npm": "npm",
+    "pypi": "PyPI",
+    "go": "Go",
+    "cargo": "crates.io",
+    "maven": "Maven",
+    "nuget": "NuGet",
+    "packagist": "Packagist",
+    "rubygems": "RubyGems",
+    "pub": "Pub",
+    "hex": "Hex",
+    "swift": "SwiftURL",
+}
 
 
 def osv_ecosystem(ecosystem: str) -> str:
