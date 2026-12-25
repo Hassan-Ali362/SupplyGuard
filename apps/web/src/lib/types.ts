@@ -511,6 +511,7 @@ export interface Ecosystem {
   label: string;
   tools: string[];
   analysis_supported: boolean;
+  simulation_supported: boolean;
   analysed_formats: string[];
 }
 

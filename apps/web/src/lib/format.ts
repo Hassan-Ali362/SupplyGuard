@@ -58,5 +58,8 @@ export const ECOSYSTEM_LABELS: Record<string, string> = {
   cargo: "Cargo",
   packagist: "Composer",
   rubygems: "RubyGems",
+  pub: "Dart / Flutter",
+  hex: "Elixir",
+  swift: "Swift",
   container: "Containers",
 };

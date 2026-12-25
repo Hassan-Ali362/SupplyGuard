@@ -37,7 +37,7 @@ export default function NewRepositoryPage() {
             <p className="text-xs leading-relaxed text-muted-foreground">
               Export one image with <code className="font-mono">docker save -o image.tar name:tag</code>.
               Its packages are checked for known vulnerabilities (Debian, Ubuntu, Alpine, npm, PyPI,
-              Go and Cargo). The image is never started, and it is not searched for secret files.
+              Go, Cargo, NuGet, RubyGems and Composer). The image is never started, and it is not searched for secret files.
             </p>
           </TabsContent>
           <TabsContent value="github" className="mt-4">

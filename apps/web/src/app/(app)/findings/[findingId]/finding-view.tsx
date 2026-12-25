@@ -8,7 +8,7 @@ import { SeverityBadge } from "@/components/severity";
 import { Skeleton } from "@/components/ui/skeleton";
 import { ApiError, errorMessage } from "@/lib/api";
 import { dateTime } from "@/lib/format";
-import { useFinding, useOrgId } from "@/lib/queries";
+import { useEcosystems, useFinding, useOrgId } from "@/lib/queries";
 import type { FindingDetail } from "@/lib/types";
 
 const SEVERITY_SOURCE: Record<string, string> = {
@@ -112,6 +112,7 @@ export function FindingView({ findingId }: { findingId: string }) {
 
 function Remediation({ f }: { f: FindingDetail }) {
   const r = f.remediation;
+  const ecosystem = useEcosystems().data?.find((e) => e.id === f.package.ecosystem);
   return (
     <Section
       title="Remediation"
@@ -124,7 +125,7 @@ function Remediation({ f }: { f: FindingDetail }) {
           >
             Ask the AI analyst
           </Link>
-          {f.evidence.installed ? null : (
+          {f.evidence.installed || !ecosystem?.simulation_supported ? null : (
           <Link
             href={`/scans/${f.scan_id}/what-if?package=${f.dependency_id}`}
             className="text-signal hover:underline"
