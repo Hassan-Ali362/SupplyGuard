@@ -2,8 +2,8 @@
 
 A v1 lockfile maps one or more descriptors ("name@range") to a resolved package. It does
 not list the project's own dependencies, so roots come from package.json, and from the
-package.json of each workspace member when the root declares `workspaces`. Yarn Berry
-(v2+) lockfiles are a different format and are reported as not yet supported.
+package.json of each workspace member when the root declares `workspaces`. Later versions
+of Yarn use a different format; see yarnberry.py.
 """
 
 import fnmatch
@@ -117,13 +117,6 @@ def parse_yarn_lock(
 ) -> LockGraph:
     """`nested_manifests` maps directories (relative to the lockfile's directory) to
     their parsed package.json, for workspace members."""
-    head = text[:4096]
-    if "__metadata:" in head:
-        raise LockfileError(
-            f"{path}: Yarn Berry (v2+) lockfiles are not supported yet; "
-            "only Yarn Classic (v1) lockfiles are analysed",
-            unsupported=True,
-        )
     if package_json is None:
         raise LockfileError(f"{path}: no readable package.json beside yarn.lock")
 

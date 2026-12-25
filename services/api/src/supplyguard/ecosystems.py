@@ -6,6 +6,9 @@ integration exist and pass their fixture tests. Detection alone does not count.
 
 from dataclasses import asdict, dataclass
 
+# What-if changes need a client for the registry and its rules for version ranges.
+SIMULATED = ("npm", "pypi", "go", "cargo")
+
 
 @dataclass(frozen=True)
 class Ecosystem:
@@ -16,19 +19,24 @@ class Ecosystem:
     # Lockfile formats whose packages are actually checked, when analysis is supported.
     analysed_formats: tuple[str, ...] = ()
 
+    @property
+    def simulation_supported(self) -> bool:
+        return self.id in SIMULATED
+
 
 ECOSYSTEMS: dict[str, Ecosystem] = {
     e.id: e
     for e in [
         Ecosystem(
             "npm",
-            "npm / pnpm / Yarn",
+            "npm / pnpm / Yarn / Bun",
             ("npm", "pnpm", "yarn", "bun"),
             analysis_supported=True,
             analysed_formats=(
                 "package-lock.json / npm-shrinkwrap.json (v1-v3)",
                 "pnpm-lock.yaml (v6, v9)",
-                "yarn.lock (Yarn Classic v1)",
+                "yarn.lock (Yarn 1 and later)",
+                "bun.lock",
             ),
         ),
         Ecosystem(
@@ -44,8 +52,24 @@ ECOSYSTEMS: dict[str, Ecosystem] = {
                 "requirements files (packages with an exact version)",
             ),
         ),
-        Ecosystem("maven", "Java (Maven, Gradle)", ("maven", "gradle")),
-        Ecosystem("nuget", ".NET (NuGet)", ("nuget",)),
+        Ecosystem(
+            "maven",
+            "Java (Maven, Gradle)",
+            ("maven", "gradle"),
+            analysis_supported=True,
+            analysed_formats=("pom.xml (resolved from Maven Central)", "gradle.lockfile"),
+        ),
+        Ecosystem(
+            "nuget",
+            ".NET (NuGet)",
+            ("nuget",),
+            analysis_supported=True,
+            analysed_formats=(
+                "packages.lock.json",
+                "packages.config",
+                "project files (direct packages only)",
+            ),
+        ),
         Ecosystem(
             "go",
             "Go modules",
@@ -60,8 +84,41 @@ ECOSYSTEMS: dict[str, Ecosystem] = {
             analysis_supported=True,
             analysed_formats=("Cargo.lock",),
         ),
-        Ecosystem("packagist", "PHP (Composer)", ("composer",)),
-        Ecosystem("rubygems", "Ruby (Bundler)", ("bundler",)),
+        Ecosystem(
+            "packagist",
+            "PHP (Composer)",
+            ("composer",),
+            analysis_supported=True,
+            analysed_formats=("composer.lock",),
+        ),
+        Ecosystem(
+            "rubygems",
+            "Ruby (Bundler)",
+            ("bundler",),
+            analysis_supported=True,
+            analysed_formats=("Gemfile.lock",),
+        ),
+        Ecosystem(
+            "pub",
+            "Dart and Flutter (pub)",
+            ("pub",),
+            analysis_supported=True,
+            analysed_formats=("pubspec.lock",),
+        ),
+        Ecosystem(
+            "hex",
+            "Elixir (Mix)",
+            ("mix",),
+            analysis_supported=True,
+            analysed_formats=("mix.lock",),
+        ),
+        Ecosystem(
+            "swift",
+            "Swift (Swift Package Manager)",
+            ("swiftpm",),
+            analysis_supported=True,
+            analysed_formats=("Package.resolved",),
+        ),
         Ecosystem(
             "container",
             "Containers (Dockerfile, Compose)",
@@ -74,4 +131,6 @@ ECOSYSTEMS: dict[str, Ecosystem] = {
 
 
 def as_dicts() -> list[dict]:
-    return [asdict(e) for e in ECOSYSTEMS.values()]
+    return [
+        asdict(e) | {"simulation_supported": e.simulation_supported} for e in ECOSYSTEMS.values()
+    ]

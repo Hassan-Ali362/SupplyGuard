@@ -7,6 +7,8 @@ ranges would produce findings for versions that may not be installed.
 
 import json
 import posixpath
+import re
+import time
 import tomllib
 import uuid
 from dataclasses import dataclass, field
@@ -19,11 +21,17 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
 from supplyguard.config import get_settings
+from supplyguard.deps.bun import parse_bun_lock
+from supplyguard.deps.bundler import parse_gemfile_lock
 from supplyguard.deps.cargo import crate_name, declared_kinds, parse_cargo_lock
+from supplyguard.deps.composer import parse_composer_lock, required
 from supplyguard.deps.golang import parse_go_mod
 from supplyguard.deps.graph import Ident, ScanGraph, merge
+from supplyguard.deps.maven import MavenResolver, parse_gradle_lock
 from supplyguard.deps.model import LockfileError, LockGraph
 from supplyguard.deps.npm import parse_package_lock
+from supplyguard.deps.nuget import parse_packages_config, parse_packages_lock, parse_project
+from supplyguard.deps.others import parse_mix_lock, parse_package_resolved, parse_pubspec_lock
 from supplyguard.deps.pnpm import parse_pnpm_lock
 from supplyguard.deps.python import (
     declared_dependencies,
@@ -34,6 +42,7 @@ from supplyguard.deps.python import (
     parse_uv_lock,
 )
 from supplyguard.deps.yarn import parse_yarn_lock
+from supplyguard.deps.yarnberry import parse_yarn_berry_lock
 from supplyguard.ingestion.manifests import DetectedManifest
 from supplyguard.intel import advisories
 from supplyguard.intel.osv import OsvClient, OsvUnavailable, osv_ecosystem
@@ -42,10 +51,67 @@ from supplyguard.models import Advisory, Dependency, DependencyEdge, Finding, Sc
 from supplyguard.scoring import risk
 from supplyguard.scoring.risk import MODEL
 from supplyguard.security.ratelimit import get_redis
+from supplyguard.simulation.registry import Registry, RegistryUnavailable
 
 _MAX_PACKAGE_JSON_BYTES = 5 * 1024 * 1024
 _NAME_MAX, _VERSION_MAX = 214, 128
 _MAX_NOTES = 50
+_POM_SECONDS = 180  # for all pom.xml files of a scan together
+_POM_CACHE_SECONDS = 7 * 86400  # published POMs never change
+
+
+def open_registry() -> Registry:
+    """Replaced in tests."""
+    return Registry(budget=10_000)
+
+
+@dataclass
+class Project:
+    """The snapshot's files that parsers look at besides the lockfile itself."""
+
+    root: Path
+    manifests: list[DetectedManifest]
+    maven: MavenResolver | None = None
+
+    def paths(self, ecosystem: str, *names: str) -> list[str]:
+        """Shallowest first."""
+        found = [
+            m.path
+            for m in self.manifests
+            if m.ecosystem == ecosystem
+            and m.kind == "manifest"
+            and (not names or posixpath.basename(m.path) in names)
+        ]
+        return sorted(found, key=lambda p: (p.count("/"), p))
+
+    def read(self, relative: str) -> str | None:
+        return _read_text(self.root, relative)
+
+    def texts(self, paths: list[str]) -> list[str]:
+        return [t for p in paths if (t := self.read(p)) is not None]
+
+
+def _pom_fetcher(registry: Registry):  # noqa: ANN202
+    deadline = time.monotonic() + _POM_SECONDS
+
+    def fetch(group: str, artifact: str, version: str) -> str:
+        key = f"maven:pom:{group}:{artifact}:{version}"
+        try:
+            cached = get_redis().get(key)
+        except Exception:  # the cache is an optimisation
+            cached = None
+        if cached:
+            return cached.decode() if isinstance(cached, bytes) else cached
+        if time.monotonic() > deadline:
+            raise RegistryUnavailable("reading POM files took too long")
+        text = registry.maven_pom(group, artifact, version)
+        try:
+            get_redis().set(key, text, ex=_POM_CACHE_SECONDS)
+        except Exception:
+            log.warning("pom.cache_unavailable")
+        return text
+
+    return fetch
 
 
 @dataclass
@@ -96,12 +162,12 @@ def _read_text(source_root: Path, relative: str) -> str | None:
         return None
 
 
-def _parse_one(
-    source_root: Path,
-    lockfile: DetectedManifest,
-    package_jsons: list[str],
-    cargo_tomls: list[str],
-) -> LockGraph:
+def _below(directory: str, paths: list[str]) -> list[str]:
+    return [p for p in paths if not directory or p.startswith(f"{directory}/")]
+
+
+def _parse_one(project: Project, lockfile: DetectedManifest) -> LockGraph:
+    source_root = project.root
     full = source_root / lockfile.path
     if lockfile.size_bytes > get_settings().max_lockfile_bytes:
         raise LockfileError(f"{lockfile.path} is larger than the lockfile size limit")
@@ -116,9 +182,7 @@ def _parse_one(
         return parse_go_mod(text, lockfile.path)
     if lockfile.ecosystem == "cargo":
         prefix = f"{directory}/" if directory else ""
-        below = sorted(
-            (p for p in cargo_tomls if p.startswith(prefix)), key=lambda p: (p.count("/"), p)
-        )
+        below = _below(directory, project.paths("cargo"))
         if f"{prefix}Cargo.toml" not in below:
             below.insert(0, f"{prefix}Cargo.toml")
         return parse_cargo_lock(
@@ -134,22 +198,98 @@ def _parse_one(
         parse = {"poetry": parse_poetry_lock, "uv": parse_uv_lock, "pdm": parse_pdm_lock}
         pyproject = _read_toml(full.parent / "pyproject.toml")
         return parse[lockfile.tool](text, lockfile.path, pyproject)
+    if lockfile.ecosystem == "maven":
+        if lockfile.tool == "maven":
+            assert project.maven is not None
+            return project.maven.resolve(text, lockfile.path)
+        scripts = [posixpath.join(directory, n) for n in ("build.gradle", "build.gradle.kts")]
+        catalogs = ["gradle/libs.versions.toml", *(f"{a}/gradle/libs.versions.toml"
+                    for a in _ancestors(directory) if a)]  # fmt: skip
+        return parse_gradle_lock(text, lockfile.path, project.texts([*scripts, *catalogs]))
+    if lockfile.ecosystem == "nuget":
+        name = posixpath.basename(lockfile.path)
+        if name == "packages.lock.json":
+            return parse_packages_lock(text, lockfile.path)
+        if name == "packages.config":
+            return parse_packages_config(text, lockfile.path)
+        return parse_project(text, lockfile.path, project.read)
+    if lockfile.ecosystem == "packagist":
+        return parse_composer_lock(text, lockfile.path, _read_json(full.parent / "composer.json"))
+    if lockfile.ecosystem == "rubygems":
+        gemspecs = [p for p in project.paths("rubygems") if p.endswith(".gemspec")]
+        beside = [p for p in gemspecs if posixpath.dirname(p) == directory]
+        gemfile = project.read(posixpath.join(directory, "Gemfile"))
+        return parse_gemfile_lock(text, lockfile.path, gemfile, project.texts(beside))
+    if lockfile.ecosystem == "pub":
+        return parse_pubspec_lock(text, lockfile.path)
+    if lockfile.ecosystem == "hex":
+        mix_files = project.texts(_below(directory, project.paths("hex")))
+        return parse_mix_lock(text, lockfile.path, mix_files)
+    if lockfile.ecosystem == "swift":
+        beside_swift = project.read(posixpath.join(directory, "Package.swift"))
+        return parse_package_resolved(text, lockfile.path, beside_swift)
     if lockfile.tool == "npm":
         return parse_package_lock(text, lockfile.path, package_json)
     if lockfile.tool == "pnpm":
         return parse_pnpm_lock(text, lockfile.path)
+    if lockfile.tool == "bun":
+        return parse_bun_lock(text, lockfile.path)
     if lockfile.tool == "yarn":
         prefix = f"{directory}/" if directory else ""
         nested: dict[str, dict[str, Any]] = {}
-        for pj in package_jsons:
-            if pj.startswith(prefix) and pj != f"{prefix}package.json":
+        for pj in _below(directory, project.paths("npm")):
+            if pj != f"{prefix}package.json":
                 member_dir = posixpath.dirname(pj[len(prefix) :])
                 if (manifest := _read_json(source_root / pj)) is not None:
                     nested[member_dir] = manifest
+        if "__metadata:" in text[:4096]:
+            return parse_yarn_berry_lock(text, lockfile.path, {".": package_json or {}, **nested})
         return parse_yarn_lock(text, lockfile.path, package_json, nested)
     raise LockfileError(
         f"{lockfile.path}: {lockfile.tool} lockfiles are not supported yet", unsupported=True
     )
+
+
+def _ancestors(directory: str) -> list[str]:
+    """The directory itself, then each one above it; "" is the top."""
+    out = [directory]
+    while directory:
+        directory = posixpath.dirname(directory)
+        out.append(directory)
+    return out
+
+
+# What shows that a manifest asks for packages at all. These files are only read as text.
+_ASKS = {
+    "build.gradle": re.compile(r"""\b(?:api|implementation|compile|\w+(?:Only|Implementation))\b
+        \s*[( ]\s*(?:platform\(|libs\.|["'][\w.-]+:|group\s*[:=])""", re.VERBOSE),
+    "Gemfile": re.compile(r"^\s*gem\b", re.MULTILINE),
+    ".gemspec": re.compile(r"\.add_(?:runtime_)?dependency\b"),
+    "mix.exs": re.compile(r"\{\s*:\w+\s*,\s*(?:\"[^\"]*\d|git:|github:)"),
+    "Package.swift": re.compile(r"\.package\s*\("),
+}  # fmt: skip
+
+
+def _asks_for_packages(source_root: Path, path: str) -> bool:
+    name = posixpath.basename(path)
+    if name == "composer.json":
+        data = _read_json(source_root / path)
+        return data is None or bool(required(data, "require") or required(data, "require-dev"))
+    text = _read_text(source_root, path)
+    if text is None:
+        return True
+    if name == "pubspec.yaml":
+        block = re.search(
+            r"^(?:dev_)?dependencies:[^\S\n]*\n((?:[ #].*\n?|\n)*)", text, re.MULTILINE
+        )
+        return bool(block and re.search(r"^  \w+:", block.group(1), re.MULTILINE))
+    key = "build.gradle" if name == "build.gradle.kts" else name
+    pattern = _ASKS.get(key) or _ASKS[".gemspec"]
+    return bool(pattern.search(text))
+
+
+# Package managers where one lockfile covers projects in the directories below it.
+_SHARED_LOCKS = ("hex", "pub", "swift", "rubygems")
 
 
 def _covered_by_lock(graph: LockGraph, graphs: list[LockGraph]) -> str | None:
@@ -180,10 +320,20 @@ def _cargo_covered(manifest: dict[str, Any], path: str, graphs: list[LockGraph])
 
 
 def _not_analysed(
-    source_root: Path, paths: list[str], analysed: list[str], graphs: list[LockGraph]
+    project: Project, paths: list[str], analysed: list[str], graphs: list[LockGraph]
 ) -> list[str]:
     """Manifests whose dependencies were not checked because no exact versions are known."""
     out = []
+    source_root = project.root
+    others = {
+        m.path: m.ecosystem
+        for m in project.manifests
+        if m.ecosystem in ("maven", "packagist", "rubygems", "pub", "hex", "swift")
+    }
+    locked: dict[str, set[str]] = {e: set() for e in _SHARED_LOCKS}
+    for graph in graphs:
+        if graph.ecosystem in locked:
+            locked[graph.ecosystem].add(posixpath.dirname(graph.lockfile))
     pip_dirs = {posixpath.dirname(p) for p in analysed}
     for path in paths:
         name = posixpath.basename(path)
@@ -207,6 +357,14 @@ def _not_analysed(
                 or not (declared_kinds(data, {}) or "workspace" in data)
             ):
                 continue
+        if (ecosystem := others.get(path)) is not None:
+            above = _ancestors(posixpath.dirname(path))
+            if (ecosystem in _SHARED_LOCKS and locked[ecosystem] & set(above)) or not (
+                _asks_for_packages(source_root, path)
+            ):
+                continue
+            out.append(path)
+            continue
         if name in ("pyproject.toml", "Pipfile", "setup.py", "setup.cfg"):
             if posixpath.dirname(path) in pip_dirs:
                 continue
@@ -216,8 +374,41 @@ def _not_analysed(
     return out
 
 
+def _jvm_and_dotnet(manifests: list[DetectedManifest]) -> list[DetectedManifest]:
+    """Files to analyse where a project file can take the place of a lockfile."""
+    maven = [m for m in manifests if m.ecosystem == "maven"]
+    nuget = [m for m in manifests if m.ecosystem == "nuget"]
+    locked = {posixpath.dirname(m.path) for m in nuget if m.kind == "lockfile"}
+    return [
+        *(m for m in maven if m.kind == "lockfile" or m.tool == "maven"),
+        *(m for m in nuget if m.kind == "lockfile"),
+        *(
+            m
+            for m in nuget
+            if m.kind == "manifest"
+            and posixpath.basename(m.path) != "Directory.Packages.props"
+            and posixpath.dirname(m.path) not in locked
+        ),
+    ]
+
+
+# Projects inside a build tool's own test data or templates are not part of the project.
+_TEST_DATA = re.compile(r"(?:^|/)(?:src/(?:test|it)/|archetype-resources/)")
+
+
 def analyse_dependencies(
     db: Session, scan: Scan, source_root: Path, manifests: list[DetectedManifest]
+) -> DependencyResult:
+    with open_registry() as registry:
+        return _analyse_dependencies(db, scan, source_root, manifests, registry)
+
+
+def _analyse_dependencies(
+    db: Session,
+    scan: Scan,
+    source_root: Path,
+    manifests: list[DetectedManifest],
+    registry: Registry,
 ) -> DependencyResult:
     npm_files = [m for m in manifests if m.ecosystem == "npm"]
     lockfiles = [m for m in npm_files if m.kind == "lockfile"]
@@ -227,15 +418,24 @@ def analyse_dependencies(
     lockfiles += [m for m in python_files if m.tool == "pip"]
     cargo_files = [m for m in manifests if m.ecosystem == "cargo"]
     lockfiles += [m for m in cargo_files if m.kind == "lockfile"]
-    cargo_tomls = [m.path for m in cargo_files if m.kind == "manifest"]
     # go.mod holds the selected versions; go.sum only holds checksums.
     go_mods = [m for m in manifests if m.ecosystem == "go" and m.kind == "manifest"]
     lockfiles += go_mods
-    package_jsons = [m.path for m in npm_files if m.kind == "manifest"]
+    lockfiles += _jvm_and_dotnet(manifests)
+    lockfiles += [
+        m
+        for m in manifests
+        if m.kind == "lockfile" and m.ecosystem in ("packagist", "rubygems", "pub", "hex", "swift")
+    ]
+    project = Project(source_root, manifests)
     # npm prefers npm-shrinkwrap.json over package-lock.json in the same directory.
     shrinkwrap_dirs = {
         posixpath.dirname(m.path) for m in lockfiles if m.path.endswith("npm-shrinkwrap.json")
     }
+
+    poms = [m.path for m in lockfiles if m.tool == "maven" and not _TEST_DATA.search(m.path)]
+    if poms:
+        project.maven = MavenResolver(poms, project.read, _pom_fetcher(registry))
 
     graphs: list[LockGraph] = []
     report: list[dict[str, Any]] = []
@@ -252,8 +452,19 @@ def analyse_dependencies(
                 }
             )
             continue
+        if lockfile.tool == "maven" and lockfile.path not in poms:
+            message = "Test data or a template, not part of the project"
+            report.append(
+                {
+                    "path": lockfile.path,
+                    "tool": lockfile.tool,
+                    "status": "ignored",
+                    "message": message,
+                }
+            )
+            continue
         try:
-            graph = _parse_one(source_root, lockfile, package_jsons, cargo_tomls)
+            graph = _parse_one(project, lockfile)
         except LockfileError as exc:
             status = "unsupported" if exc.unsupported else "error"
             complete = complete and exc.unsupported
@@ -388,13 +599,13 @@ def analyse_dependencies(
     registry = [n for n in sg.nodes.values() if not n.is_local]
     analysed = [r["path"] for r in report if r["status"] in ("parsed", "ignored")]
     unlocked = (scan.summary or {}).get("manifests_without_lockfile", [])
-    without_lock = _not_analysed(source_root, unlocked, analysed, graphs)
-    rechecked = {m.path for m in (*python_files, *cargo_files, *go_mods)}
+    without_lock = _not_analysed(project, unlocked, analysed, graphs)
+    rechecked = {m.path for m in manifests if m.ecosystem != "npm"}
     unpinned = sum(len(g.unpinned) for g in graphs)
     scan.summary = {
         **(scan.summary or {}),
-        # Pinned requirements files, go.mod and members of a Cargo workspace turned out to
-        # be analysable without a lockfile beside them.
+        # Pinned requirements files, go.mod, pom.xml and members of a workspace turned out
+        # to be analysable without a lockfile beside them.
         "manifests_without_lockfile": [
             m for m in unlocked if m in without_lock or m not in rechecked
         ],

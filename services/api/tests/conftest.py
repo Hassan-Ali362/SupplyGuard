@@ -141,6 +141,7 @@ class FakePackages:
 
     def __init__(self) -> None:
         self.npm: dict[str, dict[str, dict]] = {}
+        self.poms: dict[str, str] = {}  # "group:artifact:version" -> POM on Maven Central
         self.calls: list[str] = []
         self.answer: httpx.Response | None = None
 
@@ -149,6 +150,10 @@ class FakePackages:
         if self.answer is not None:
             return self.answer
         path = request.url.path
+        if request.url.host == "repo1.maven.org":
+            *group, artifact, version, _ = path.removeprefix("/maven2/").split("/")
+            pom = self.poms.get(f"{'.'.join(group)}:{artifact}:{version}")
+            return httpx.Response(404) if pom is None else httpx.Response(200, text=pom)
         if request.url.host == "pypi.org":
             return httpx.Response(200, json={"info": {"summary": "x"}, "urls": []})
         if path.startswith("/-/package/"):
@@ -164,15 +169,16 @@ class FakePackages:
 @pytest.fixture(autouse=True)
 def fake_packages(monkeypatch: pytest.MonkeyPatch) -> FakePackages:
     """No test reaches a real registry."""
-    from supplyguard.scanning import packages
+    from supplyguard.scanning import analysis, packages
     from supplyguard.simulation.registry import Registry
 
     fake = FakePackages()
-    monkeypatch.setattr(
-        packages,
-        "open_registry",
-        lambda: Registry(transport=httpx.MockTransport(fake.handle), budget=10_000),
-    )
+    for module in (analysis, packages):
+        monkeypatch.setattr(
+            module,
+            "open_registry",
+            lambda: Registry(transport=httpx.MockTransport(fake.handle), budget=10_000),
+        )
     return fake
 
 

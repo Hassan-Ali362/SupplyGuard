@@ -16,7 +16,8 @@ Ident = tuple[str, str, bool, bool, str]
 _KIND_RANK = {"prod": 0, "peer": 1, "optional": 2, "indirect": 3, "dev": 4, "indirect-dev": 5}
 DEV_KINDS = {"dev", "indirect-dev"}
 INDIRECT_KINDS = {"indirect", "indirect-dev"}
-_PURL_TYPES = {"go": "golang"}  # where it differs from our ecosystem id
+# Where it differs from our ecosystem id.
+_PURL_TYPES = {"go": "golang", "packagist": "composer", "rubygems": "gem"}
 
 MAX_PATHS_LISTED = 50
 MAX_PATHS_COUNTED = 1000
@@ -52,7 +53,8 @@ class Node:
         if self.is_local:
             return None
         kind = _PURL_TYPES.get(self.ecosystem, self.ecosystem)
-        return f"pkg:{kind}/{quote(self.name, safe='/')}@{quote(self.version, safe='')}"
+        name = self.name.replace(":", "/") if kind == "maven" else self.name
+        return f"pkg:{kind}/{quote(name, safe='/')}@{quote(self.version, safe='')}"
 
 
 @dataclass

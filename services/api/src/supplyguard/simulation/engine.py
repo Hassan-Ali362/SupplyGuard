@@ -13,6 +13,7 @@ from typing import Any
 from supplyguard.deps.graph import INDIRECT_KINDS, Ident, Node, ScanGraph
 from supplyguard.simulation import ranges
 from supplyguard.simulation.registry import (
+    NotSimulated,
     PackageNotFound,
     Registry,
     RegistryUnavailable,
@@ -24,7 +25,7 @@ from supplyguard.simulation.registry import (
 # can do so for incompatible versions.
 _FLAT = {"pypi", "go"}
 # Tools that can force a version on packages that did not ask for it.
-OVERRIDE_TOOLS = {"npm", "pnpm", "yarn", "uv", "pdm"}
+OVERRIDE_TOOLS = {"npm", "pnpm", "yarn", "bun", "uv", "pdm"}
 _MAX_NEW_PACKAGES = 400
 _CANDIDATES = 40  # versions checked from each end of the list when choosing a fix
 
@@ -371,6 +372,8 @@ class Engine:
         out: dict[str, Any] = {"package": node.label, "to": None, "how": None, "reason": None}
         try:
             listing = self.registry.listing(eco, node.name)
+        except NotSimulated:
+            return out | {"reason": "Changes to this kind of package cannot be simulated yet"}
         except (PackageNotFound, RegistryUnavailable) as exc:
             found = "is not in the public registry" if isinstance(exc, PackageNotFound) else None
             return out | {"reason": f"{node.name} {found or 'could not be looked up'}"}

@@ -22,6 +22,7 @@ from packaging.utils import canonicalize_name
 
 from supplyguard.deps.golang import parse_go_mod
 from supplyguard.deps.model import LockfileError
+from supplyguard.ecosystems import SIMULATED
 from supplyguard.simulation import ranges
 
 _MAX_BYTES = 40 * 1024 * 1024
@@ -65,6 +66,10 @@ class Release:
 class Listing:
     versions: list[str]  # ascending, without withdrawn (yanked) ones
     latest: str | None
+
+
+class NotSimulated(PackageNotFound):
+    """Versions of this ecosystem's packages cannot be looked up or resolved here."""
 
 
 def valid_name(ecosystem: str, name: str) -> bool:
@@ -150,6 +155,8 @@ class Registry:
     # -- Public interface --------------------------------------------------------------
 
     def listing(self, ecosystem: str, name: str) -> Listing:
+        if ecosystem not in SIMULATED:
+            raise NotSimulated(name)
         if not valid_name(ecosystem, name):
             raise PackageNotFound(name)
         load = {
@@ -216,6 +223,21 @@ class Registry:
         except (RegistryUnavailable, PackageNotFound):
             return None
         return None
+
+    # -- Maven Central -----------------------------------------------------------------
+
+    def maven_pom(self, group: str, artifact: str, version: str) -> str:
+        path = "/".join(quote(p, safe="") for p in (*group.split("."), artifact, version))
+        url = f"https://repo1.maven.org/maven2/{path}/{quote(f'{artifact}-{version}.pom')}"
+
+        def load() -> str:
+            raw = self._get(url, "*/*")
+            try:
+                return raw.decode("utf-8")
+            except UnicodeDecodeError:
+                return raw.decode("latin-1")
+
+        return self._cached(("pom", group, artifact, version), load)
 
     # -- npm ---------------------------------------------------------------------------
 

@@ -16,6 +16,7 @@ from supplyguard.api.deps import DB, Member, Viewer, audit
 from supplyguard.api.errors import AppError, not_found
 from supplyguard.api.routes.findings import FINISHED, _scan_or_404
 from supplyguard.config import get_settings
+from supplyguard.ecosystems import ECOSYSTEMS, SIMULATED
 from supplyguard.ingestion import IngestionError
 from supplyguard.ingestion.zip_safety import Limits, read_texts
 from supplyguard.intel import advisories
@@ -152,6 +153,9 @@ def _dependency(db: Session, scan: Scan, dependency_id: uuid.UUID) -> Dependency
     dep = db.get(Dependency, dependency_id)
     if dep is None or dep.scan_id != scan.id or dep.is_local:
         raise not_found("Dependency")
+    if dep.ecosystem not in SIMULATED:
+        label = ECOSYSTEMS[dep.ecosystem].label
+        raise AppError(409, "not_supported", f"Changes to {label} packages can’t be simulated yet")
     return dep
 
 

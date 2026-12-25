@@ -423,15 +423,6 @@ def test_yarn_v1_workspaces_and_descriptors() -> None:
     assert not any(n.name == "left-pad" for n in sg.nodes.values())
 
 
-def test_yarn_berry_is_reported_unsupported() -> None:
-    berry = (
-        '__metadata:\n  version: 8\n  cacheKey: 10\n\n"lodash@npm:^4.17.20":\n  version: 4.17.20\n'
-    )
-    with pytest.raises(LockfileError) as exc:
-        parse_yarn_lock(berry, "yarn.lock", {"name": "x"})
-    assert exc.value.unsupported
-
-
 def test_yarn_requires_package_json() -> None:
     with pytest.raises(LockfileError):
         parse_yarn_lock(YARN_V1, "yarn.lock", None)

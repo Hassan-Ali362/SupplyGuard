@@ -74,6 +74,12 @@ RULES: list[tuple[str, str, str, str]] = [
     ("Gemfile", "rubygems", "manifest", "bundler"),
     ("*.gemspec", "rubygems", "manifest", "bundler"),
     ("Gemfile.lock", "rubygems", "lockfile", "bundler"),
+    ("pubspec.yaml", "pub", "manifest", "pub"),
+    ("pubspec.lock", "pub", "lockfile", "pub"),
+    ("mix.exs", "hex", "manifest", "mix"),
+    ("mix.lock", "hex", "lockfile", "mix"),
+    ("Package.swift", "swift", "manifest", "swiftpm"),
+    ("Package.resolved", "swift", "lockfile", "swiftpm"),
     ("Dockerfile", "container", "container", "docker"),
     ("Dockerfile.*", "container", "container", "docker"),
     ("*.Dockerfile", "container", "container", "docker"),
@@ -234,7 +240,6 @@ def _summarise(
         m.path
         for m in manifests
         if m.kind == "manifest"
-        and m.ecosystem in ("npm", "pypi", "cargo", "packagist", "rubygems", "go", "nuget")
         and (m.ecosystem, str(Path(m.path).parent)) not in dirs_with_lock
         and not (m.ecosystem == "npm" and _has_ancestor_lock(m.path, dirs_with_lock))
     )

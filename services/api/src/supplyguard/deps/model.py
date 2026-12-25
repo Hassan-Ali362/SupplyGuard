@@ -46,7 +46,7 @@ class Edge:
 @dataclass
 class LockGraph:
     lockfile: str  # path relative to the source root
-    tool: str  # npm | pnpm | yarn | poetry | uv | pdm | pipenv | pip | cargo | go
+    tool: str  # the package manager, e.g. npm, poetry, maven
     ecosystem: str = "npm"
     packages: dict[str, Package] = field(default_factory=dict)
     edges: list[Edge] = field(default_factory=list)
