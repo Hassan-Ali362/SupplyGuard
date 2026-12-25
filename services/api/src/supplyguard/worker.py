@@ -50,6 +50,7 @@ def run_simulation_task(simulation_id: str) -> None:
 
 def _watch_scans() -> None:
     from supplyguard.logging import log
+    from supplyguard.monitoring.schedule import start_due_scans
     from supplyguard.scanning.liveness import BEAT_SECONDS
     from supplyguard.scanning.pipeline import fail_dead_scans
 
@@ -60,6 +61,10 @@ def _watch_scans() -> None:
         except Exception:
             log.exception("scan.watch_failed")
             suspects = set()
+        try:
+            start_due_scans()
+        except Exception:
+            log.exception("scan.schedule_failed")
         time.sleep(BEAT_SECONDS * 2)
 
 

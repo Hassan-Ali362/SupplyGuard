@@ -98,6 +98,20 @@ the file again; lockfiles are left to the package manager.
 
 `GET …/scans/{id}/report.md` is built from the database alone.
 
+## Policies and monitoring
+
+After the last stage `monitoring/finish.py` judges the scan by the enabled policies
+(`policies.py`), compares it with the previous finished scan (`changes.py`) and writes
+notifications. If that fails, the scan's own results stay. Each policy result keeps a copy of
+the policy, so later edits do not change history; "Judge by current policies" replaces them.
+
+Due scans are started by the worker's 30-second watch thread (`schedule.py`), under a row
+lock and only if the repository has no scan under way. After a stop, one overdue scan runs,
+not one per missed day.
+
+`POST /api/v1/hooks/github/{repository}` accepts GitHub's push notices, and
+`/api/v1/ci/*` serves CI jobs.
+
 ## Data model (current)
 
 ```
@@ -110,6 +124,8 @@ users ─< memberships >─ organizations ─< repositories ─< scans ─< scan
                                                             ├──< simulations
                                                             ├──< package_assessments
                                                             ├──< analyst_answers
+                                                            ├──< policy_results >── policies (per organization)
+                                                            ├──< notifications
                                                             └──< findings >── advisories (global)
 ```
 

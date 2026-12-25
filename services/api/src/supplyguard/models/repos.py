@@ -62,6 +62,14 @@ class Repository(UUIDPk, CreatedAt, Base):
     created_by_id: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("users.id", ondelete="SET NULL")
     )
+    # Automatic scans.
+    schedule: Mapped[str] = mapped_column(
+        String(8), nullable=False, default="off", server_default="off"
+    )  # off | daily | weekly
+    next_scan_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), index=True)
+    # Shared with GitHub to sign push notices. It has to be readable to check a signature;
+    # all it allows is starting a scan of this repository.
+    webhook_secret: Mapped[str | None] = mapped_column(String(64))
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
     )
@@ -90,6 +98,9 @@ class Scan(UUIDPk, CreatedAt, Base):
     triggered_by_id: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("users.id", ondelete="SET NULL")
     )
+    trigger: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="manual", server_default="manual"
+    )  # manual | schedule | webhook | ci
     status: Mapped[ScanStatus] = mapped_column(
         _enum(ScanStatus), nullable=False, default=ScanStatus.QUEUED
     )
@@ -116,6 +127,10 @@ class Scan(UUIDPk, CreatedAt, Base):
     @property
     def risk_rating(self) -> str | None:
         return ((self.summary or {}).get("risk") or {}).get("rating")
+
+    @property
+    def policy_verdict(self) -> str | None:
+        return ((self.summary or {}).get("policies") or {}).get("verdict")
 
     error_code: Mapped[str | None] = mapped_column(String(64))
     error_message: Mapped[str | None] = mapped_column(Text)

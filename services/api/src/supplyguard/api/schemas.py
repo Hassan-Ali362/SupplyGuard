@@ -84,6 +84,7 @@ def validate_repo_name(value: str) -> str:
 
 class ScanBrief(ORM):
     id: uuid.UUID
+    trigger: str = "manual"
     status: ScanStatus
     current_stage: str | None
     stages_total: int
@@ -99,6 +100,8 @@ class ScanBrief(ORM):
     vulnerability_summary: dict[str, Any] | None = None
     risk_score: int | None = None
     risk_rating: str | None = None
+    # fail | review | pass by the workspace's policies; None if none was evaluated.
+    policy_verdict: str | None = None
 
 
 class RepositoryOut(ORM):
@@ -114,6 +117,9 @@ class RepositoryOut(ORM):
 
 class RepositoryDetail(RepositoryOut):
     scans: list[ScanBrief]
+    schedule: str
+    next_scan_at: datetime | None
+    webhook_enabled: bool
 
 
 class CreatedOut(BaseModel):

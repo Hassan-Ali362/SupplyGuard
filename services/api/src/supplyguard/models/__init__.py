@@ -3,6 +3,7 @@ from supplyguard.models.analyst import AnalystAnswer
 from supplyguard.models.audit import AuditLog
 from supplyguard.models.base import Base
 from supplyguard.models.identity import Membership, Organization, Role, User, UserSession
+from supplyguard.models.monitoring import ApiToken, Notification, Policy, PolicyResult
 from supplyguard.models.packages import PackageAssessment
 from supplyguard.models.policy import LicensePolicy
 from supplyguard.models.repos import (
@@ -19,6 +20,10 @@ from supplyguard.models.simulation import Simulation
 __all__ = [
     "Advisory",
     "AnalystAnswer",
+    "ApiToken",
+    "Notification",
+    "Policy",
+    "PolicyResult",
     "AuditLog",
     "Base",
     "CodeFinding",

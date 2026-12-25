@@ -5,6 +5,14 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ApiError, api } from "@/lib/api";
 import { useOrgStore } from "@/lib/org-store";
 import type {
+  AppNotification,
+  CiToken,
+  Policy,
+  PolicyInput,
+  ScanChanges,
+  ScanPolicies,
+  ScanSchedule,
+  Timeline,
   AnalystAnswer,
   AnalystRequest,
   AnalystStatus,
@@ -363,6 +371,126 @@ export function useSaveLicensePolicy(org: string | null) {
     },
     onSuccess: () => qc.invalidateQueries({ queryKey: ["org", org] }),
   });
+}
+
+/** For actions whose result shows up in several places of a workspace. */
+function useOrgAction<In, Out>(org: string | null, run: (input: In) => Promise<Out>) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: run,
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["org", org] }),
+  });
+}
+
+export function usePolicies(org: string | null) {
+  return useQuery({
+    queryKey: ["org", org ?? "", "policies"] as const,
+    queryFn: () => api<Policy[]>(`/orgs/${org}/policies`),
+    enabled: !!org,
+  });
+}
+
+export function useSavePolicy(org: string | null) {
+  return useOrgAction(org, ({ id, ...json }: PolicyInput & { id?: string }) =>
+    api<Policy>(`/orgs/${org}/policies${id ? `/${id}` : ""}`, { method: id ? "PUT" : "POST", json }),
+  );
+}
+
+export function useDeletePolicy(org: string | null) {
+  return useOrgAction(org, (id: string) =>
+    api<void>(`/orgs/${org}/policies/${id}`, { method: "DELETE" }),
+  );
+}
+
+export function useAddStarterPolicies(org: string | null) {
+  return useOrgAction(org, () =>
+    api<Policy[]>(`/orgs/${org}/policies/starter`, { method: "POST" }),
+  );
+}
+
+export function useScanPolicies(org: string | null, scanId: string) {
+  return useQuery({
+    queryKey: ["org", org ?? "", "scan", scanId, "policies"] as const,
+    queryFn: () => api<ScanPolicies>(`/orgs/${org}/scans/${scanId}/policies`),
+    enabled: !!org,
+  });
+}
+
+export function useEvaluatePolicies(org: string | null, scanId: string) {
+  return useOrgAction(org, () =>
+    api<ScanPolicies>(`/orgs/${org}/scans/${scanId}/policies`, { method: "POST" }),
+  );
+}
+
+export function useScanChanges(org: string | null, scanId: string, base: string) {
+  return useQuery({
+    queryKey: ["org", org ?? "", "scan", scanId, "changes", base] as const,
+    queryFn: () => api<ScanChanges>(`/orgs/${org}/scans/${scanId}/changes${qs({ base })}`),
+    enabled: !!org,
+    placeholderData: (previous) => previous,
+  });
+}
+
+export function useTimeline(org: string | null, repoId: string, version: string) {
+  return useQuery({
+    // `version` changes when a scan finishes, so the timeline is read again.
+    queryKey: ["org", org ?? "", "repo", repoId, "timeline", version] as const,
+    queryFn: () => api<Timeline>(`/orgs/${org}/repositories/${repoId}/timeline`),
+    enabled: !!org,
+    placeholderData: (previous) => previous,
+  });
+}
+
+export function useSetSchedule(org: string | null, repoId: string) {
+  return useOrgAction(org, (schedule: ScanSchedule) =>
+    api<unknown>(`/orgs/${org}/repositories/${repoId}/schedule`, {
+      method: "PUT",
+      json: { schedule },
+    }),
+  );
+}
+
+export function useWebhook(org: string | null, repoId: string) {
+  const path = `/orgs/${org}/repositories/${repoId}/webhook`;
+  return {
+    enable: useOrgAction(org, () => api<{ path: string; secret: string }>(path, { method: "POST" })),
+    disable: useOrgAction(org, () => api<void>(path, { method: "DELETE" })),
+  };
+}
+
+export function useNotifications(org: string | null) {
+  return useQuery({
+    queryKey: ["org", org ?? "", "notifications"] as const,
+    queryFn: () => api<{ items: AppNotification[]; unread: number }>(`/orgs/${org}/notifications`),
+    enabled: !!org,
+    refetchInterval: 60_000,
+  });
+}
+
+export function useMarkNotificationsSeen(org: string | null) {
+  return useOrgAction(org, () =>
+    api<void>(`/orgs/${org}/notifications/seen`, { method: "POST" }),
+  );
+}
+
+export function useCiTokens(org: string | null, enabled: boolean) {
+  return useQuery({
+    queryKey: ["org", org ?? "", "tokens"] as const,
+    queryFn: () => api<CiToken[]>(`/orgs/${org}/tokens`),
+    enabled: !!org && enabled,
+  });
+}
+
+export function useCreateCiToken(org: string | null) {
+  return useOrgAction(org, (json: { name: string; days: number }) =>
+    api<CiToken & { token: string }>(`/orgs/${org}/tokens`, { method: "POST", json }),
+  );
+}
+
+export function useRevokeCiToken(org: string | null) {
+  return useOrgAction(org, (id: string) =>
+    api<void>(`/orgs/${org}/tokens/${id}`, { method: "DELETE" }),
+  );
 }
 
 export function useDeleteRepository(org: string | null) {

@@ -1,6 +1,6 @@
 "use client";
 
-import { ChevronsUpDown, FolderGit2, LayoutDashboard, LogOut, Scale, ShieldAlert } from "lucide-react";
+import { Bell, ChevronsUpDown, ClipboardCheck, FolderGit2, LayoutDashboard, LogOut, Scale, ShieldAlert } from "lucide-react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { Suspense, useEffect } from "react";
@@ -17,14 +17,16 @@ import {
 import { Skeleton } from "@/components/ui/skeleton";
 import { ApiError } from "@/lib/api";
 import { useOrgStore } from "@/lib/org-store";
-import { useCurrentOrg, useLogout, useMe } from "@/lib/queries";
+import { useCurrentOrg, useLogout, useMe, useNotifications, useOrgId } from "@/lib/queries";
 import { cn } from "@/lib/utils";
 
 const NAV = [
   { href: "/", label: "Overview", icon: LayoutDashboard },
   { href: "/repositories", label: "Repositories", icon: FolderGit2 },
   { href: "/findings", label: "Findings", icon: ShieldAlert },
+  { href: "/policies", label: "Policies", icon: ClipboardCheck },
   { href: "/licences", label: "Licence policy", icon: Scale },
+  { href: "/notifications", label: "Notifications", icon: Bell },
 ];
 
 export function AppShell({ children }: { children: React.ReactNode }) {
@@ -90,6 +92,7 @@ function ActiveNavLinks() {
 }
 
 function NavLinks({ active }: { active: string | null }) {
+  const unread = useNotifications(useOrgId()).data?.unread ?? 0;
   return NAV.map(({ href, label, icon: Icon }) => {
     const isActive =
       active !== null &&
@@ -106,6 +109,12 @@ function NavLinks({ active }: { active: string | null }) {
       >
         <Icon className={cn("size-4", isActive ? "text-signal" : "text-subtle")} aria-hidden />
         {label}
+        {href === "/notifications" && unread ? (
+          <span className="tnum ml-auto rounded bg-signal/15 px-1.5 text-xs text-signal">
+            {unread > 99 ? "99+" : unread}
+            <span className="sr-only"> unread</span>
+          </span>
+        ) : null}
       </Link>
     );
   });

@@ -26,6 +26,7 @@ from supplyguard.ingestion.manifests import DetectedManifest, detect
 from supplyguard.ingestion.zip_safety import Limits, extract_zip
 from supplyguard.logging import log
 from supplyguard.models import Scan, ScanEvent, ScanManifest, ScanStatus, SourceType
+from supplyguard.monitoring.finish import finish_scan, notify_failure
 from supplyguard.scanning.analysis import (
     analyse_dependencies,
     analyse_vulnerabilities,
@@ -83,6 +84,7 @@ def _fail(db: Session, scan: Scan, code: str, message: str) -> None:
     scan.error_message = message
     scan.finished_at = datetime.now(UTC)
     _event(db, scan, scan.current_stage or "setup", message, level="error", code=code)
+    notify_failure(db, scan)
     db.commit()
 
 
@@ -199,6 +201,7 @@ def _run_stages(db: Session, scan: Scan, workspace: Path) -> None:
         )
         scan.status = ScanStatus.COMPLETED if complete else ScanStatus.PARTIAL
         scan.current_stage = None
+        finish_scan(db, scan)
         scan.finished_at = datetime.now(UTC)
         db.commit()
         log.info("scan.completed", scan_id=str(scan.id))

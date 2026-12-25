@@ -91,6 +91,18 @@ well-formed `http(s)` URLs opened with `rel="noopener noreferrer nofollow"`.
   provider error texts are not passed on.
 * Questions are limited per user (40 an hour) and recorded in the audit log without their text.
 
+## Webhooks and CI tokens
+
+* GitHub notices are accepted only with a valid HMAC-SHA256 signature made with the
+  repository's own secret, compared in constant time; unknown repositories get the same
+  answer. A notice only starts a scan: the code comes from GitHub, not from the notice.
+  Repeats of a commit are ignored for ten minutes, and scans per repository are limited.
+* The webhook secret has to be stored readable to check signatures. All it allows is starting
+  a scan of that repository. SupplyGuard makes no outgoing webhook calls.
+* CI tokens are random, stored as SHA-256, shown once, expire after at most a year and stop
+  working when their creator is no longer an admin. They open only `/api/v1/ci/*`. The CI
+  script does not follow redirects, so the token cannot be sent to another server.
+
 ## Lockfiles
 
 Lockfiles are parsed as data (JSON, `yaml` safe loader, a hand-written Yarn v1 reader),

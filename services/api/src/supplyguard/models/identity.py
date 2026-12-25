@@ -82,6 +82,8 @@ class Membership(UUIDPk, CreatedAt, Base):
         ),
         nullable=False,
     )
+    # Notifications created later than this are unread.
+    notifications_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     user: Mapped[User] = relationship(back_populates="memberships")
     organization: Mapped[Organization] = relationship(back_populates="memberships")

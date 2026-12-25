@@ -36,6 +36,8 @@ export interface ScanBrief {
   vulnerability_summary: VulnerabilitySummary | null;
   risk_score: number | null;
   risk_rating: RiskRating | null;
+  trigger: ScanTrigger;
+  policy_verdict: PolicyVerdict | null;
 }
 
 export type RiskRating = "none" | "low" | "moderate" | "high" | "critical" | "unknown";
@@ -153,6 +155,9 @@ export interface Repository {
 }
 
 export interface RepositoryDetail extends Repository {
+  schedule: ScanSchedule;
+  next_scan_at: string | null;
+  webhook_enabled: boolean;
   scans: ScanBrief[];
 }
 
@@ -652,4 +657,152 @@ export interface AnalystAnswer {
   model: string;
   truncated: boolean;
   created_at: string;
+}
+
+export type PolicyRule =
+  | "vulnerabilities"
+  | "malicious_packages"
+  | "licenses"
+  | "packages"
+  | "pinned_versions"
+  | "secrets"
+  | "code"
+  | "risk_score";
+export type PolicyVerdict = "pass" | "review" | "fail";
+
+export interface PolicyInput {
+  name: string;
+  description: string;
+  rule: PolicyRule;
+  config: Record<string, unknown>;
+  outcome: "fail" | "review";
+  severity: "critical" | "high" | "medium" | "low";
+  enabled: boolean;
+}
+
+export interface Policy extends PolicyInput {
+  id: string;
+  updated_at: string;
+}
+
+export interface ScanPolicies {
+  verdict: PolicyVerdict | null;
+  outdated: boolean;
+  results: {
+    id: string;
+    policy_id: string | null;
+    policy: Omit<PolicyInput, "enabled">;
+    result: PolicyVerdict;
+    message: string;
+    remediation: string;
+    evidence: string[];
+    violations: number;
+    created_at: string;
+  }[];
+}
+
+export type ChangeCounts = Record<
+  | "findings_new"
+  | "findings_resolved"
+  | "packages_added"
+  | "packages_removed"
+  | "packages_updated"
+  | "suspicious_new"
+  | "secrets_new"
+  | "secrets_resolved"
+  | "code_new"
+  | "code_resolved",
+  number | null
+> & { policies_changed: number };
+
+export interface ChangedFinding {
+  advisory_id: string;
+  finding_id: string;
+  package: string;
+  versions: string[];
+  severity: Severity;
+  malicious: boolean;
+  package_was_present?: boolean;
+}
+export interface ChangedPlace {
+  path: string;
+  rule_id: string;
+  count: number;
+}
+
+export interface ScanChanges {
+  base_scan_id: string | null;
+  base_created_at: string | null;
+  truncated: boolean;
+  changes: {
+    counts: ChangeCounts;
+    score: { before: number | null; after: number | null };
+    findings: { new: ChangedFinding[]; resolved: ChangedFinding[]; remaining: number } | null;
+    packages:
+      | {
+          ecosystem: string;
+          name: string;
+          kind: "added" | "removed" | "updated";
+          before: string[];
+          after: string[];
+        }[]
+      | null;
+    suspicious: { package: string; level: PackageLevel }[] | null;
+    secrets: { new: ChangedPlace[]; resolved: ChangedPlace[] } | null;
+    code: { new: ChangedPlace[]; resolved: ChangedPlace[] } | null;
+    policies: { name: string; before: PolicyVerdict | null; after: PolicyVerdict }[];
+    not_comparable: string[];
+  } | null;
+}
+
+export interface TimelinePoint {
+  scan_id: string;
+  created_at: string;
+  status: ScanStatus;
+  trigger: ScanTrigger;
+  commit_sha: string | null;
+  risk_score: number | null;
+  risk_rating: RiskRating | null;
+  score_is_lower_bound: boolean;
+  by_severity: Record<Severity, number> | null;
+  packages: number | null;
+  policies: { verdict: PolicyVerdict; pass: number; review: number; fail: number } | null;
+  changes: ChangeCounts | null;
+}
+
+export interface Timeline {
+  points: TimelinePoint[];
+  truncated: boolean;
+  remediation: {
+    seen: number;
+    open: number;
+    resolved: number;
+    median_days_to_resolve: number | null;
+    oldest_open_days: number | null;
+  } | null;
+}
+
+export type ScanTrigger = "manual" | "schedule" | "webhook" | "ci";
+export type ScanSchedule = "off" | "daily" | "weekly";
+
+export interface AppNotification {
+  id: string;
+  scan_id: string;
+  repository_id: string;
+  repository: string;
+  kind: string;
+  level: "critical" | "warning" | "info";
+  title: string;
+  details: string[];
+  created_at: string;
+  unread: boolean;
+}
+
+export interface CiToken {
+  id: string;
+  name: string;
+  prefix: string;
+  created_at: string;
+  expires_at: string;
+  last_used_at: string | null;
 }

@@ -9,10 +9,12 @@ from supplyguard.api.errors import install_error_handlers
 from supplyguard.api.routes import (
     analyst,
     auth,
+    ci,
     compare,
     findings,
     graph,
     licenses,
+    monitoring,
     orgs,
     packages,
     repositories,
@@ -84,6 +86,8 @@ def create_app() -> FastAPI:
         simulations.router,
         packages.router,
         analyst.router,
+        monitoring.router,
+        ci.router,
     ):
         app.include_router(router, prefix="/api/v1")
 

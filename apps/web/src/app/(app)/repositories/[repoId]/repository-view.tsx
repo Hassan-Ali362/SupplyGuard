@@ -7,7 +7,10 @@ import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { toast } from "sonner";
 
+import { AutomaticScans } from "@/components/automatic-scans";
+import { TimelineSection } from "@/components/timeline";
 import { EmptyState, ErrorState, PageHeader, Panel, Section } from "@/components/page";
+import { VerdictBadge } from "@/components/scan-policies";
 import { ScanStatusBadge } from "@/components/scan-status";
 import {
   AlertDialog,
@@ -49,9 +52,16 @@ import {
   useRepository,
   useRescan,
 } from "@/lib/queries";
-import type { RepositoryDetail, ScanBrief } from "@/lib/types";
+import type { RepositoryDetail, ScanBrief, ScanTrigger } from "@/lib/types";
 
 import { SourceLabel } from "../repository-list";
+
+const TRIGGERS: Record<ScanTrigger, string> = {
+  manual: "",
+  schedule: "Scheduled",
+  webhook: "After a push",
+  ci: "From CI",
+};
 
 export function RepositoryView({ repoId }: { repoId: string }) {
   const router = useRouter();
@@ -125,6 +135,9 @@ export function RepositoryView({ repoId }: { repoId: string }) {
         }
       />
 
+      <TimelineSection repo={data} />
+      <AutomaticScans repo={data} canWrite={canWrite} isAdmin={canDelete} />
+
       <Section
         title="Scan history"
         description="Each scan is an immutable snapshot of the repository at that point."
@@ -138,6 +151,7 @@ export function RepositoryView({ repoId }: { repoId: string }) {
                 <TableRow className="hover:bg-transparent">
                   <TableHead className="pl-4">Status</TableHead>
                   <TableHead>{data.source_type === "github" ? "Commit" : "Started"}</TableHead>
+                  <TableHead>Policies</TableHead>
                   <TableHead>Duration</TableHead>
                   <TableHead className="pr-4 text-right">Created</TableHead>
                 </TableRow>
@@ -176,10 +190,14 @@ function ScanRow({ scan, github }: { scan: ScanBrief; github: boolean }) {
             : "—"
           : dateTime(scan.started_at)}
       </TableCell>
+      <TableCell>
+        {scan.policy_verdict ? <VerdictBadge verdict={scan.policy_verdict} /> : null}
+      </TableCell>
       <TableCell className="tnum text-xs text-muted-foreground">
         {duration(scan.started_at, scan.finished_at)}
       </TableCell>
       <TableCell className="pr-4 text-right text-xs text-muted-foreground">
+        {TRIGGERS[scan.trigger] ? `${TRIGGERS[scan.trigger]} · ` : ""}
         {timeAgo(scan.created_at)}
       </TableCell>
     </TableRow>

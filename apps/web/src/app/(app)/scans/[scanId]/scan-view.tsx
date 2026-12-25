@@ -15,6 +15,8 @@ import {
 import { AttackGraphView } from "@/components/attack-graph";
 import { CodeSection, SbomSection, SecretsSection } from "@/components/scanner-results";
 import { ComparisonSection, LicenceSection } from "@/components/sbom-insights";
+import { ChangesSection } from "@/components/scan-changes";
+import { PoliciesSection } from "@/components/scan-policies";
 import { PackageIntelSection } from "@/components/package-intel";
 import { RiskPanel } from "@/components/risk";
 import { SeverityBadge, SeverityCounts, coverageText } from "@/components/severity";
@@ -150,6 +152,13 @@ export function ScanView({ scanId }: { scanId: string }) {
             <p className="font-mono text-xs text-muted-foreground">{data.error_code}</p>
           </div>
         </Panel>
+      ) : null}
+
+      {finished(data.status) ? (
+        <>
+          <PoliciesSection scan={data} />
+          <ChangesSection scan={data} />
+        </>
       ) : null}
 
       <div className="grid gap-8 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">

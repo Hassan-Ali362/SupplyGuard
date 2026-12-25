@@ -1,5 +1,4 @@
 import uuid
-from datetime import UTC, datetime
 
 from fastapi import APIRouter, File, Form, Request, UploadFile
 from sqlalchemy import func, select
@@ -19,10 +18,9 @@ from supplyguard.api.schemas import (
 )
 from supplyguard.config import get_settings
 from supplyguard.ingestion.github import parse_github_url
-from supplyguard.ingestion.uploads import StoredArchive, store_zip_upload
-from supplyguard.logging import log
-from supplyguard.models import Membership, Repository, Scan, ScanEvent, ScanStatus, SourceType, User
-from supplyguard.scanning import dispatch
+from supplyguard.ingestion.uploads import store_zip_upload
+from supplyguard.models import Membership, Repository, Scan, SourceType
+from supplyguard.monitoring.schedule import last_archive, new_scan, start
 from supplyguard.scanning.scanners import SBOM_FILES
 from supplyguard.security import ratelimit
 from supplyguard.storage import get_storage, sbom_key
@@ -39,40 +37,6 @@ def _get_repo(db: Session, membership: Membership, repo_id: uuid.UUID) -> Reposi
     if repo is None:
         raise not_found("Repository")
     return repo
-
-
-def _new_scan(
-    db: Session, repo: Repository, user: User, archive: StoredArchive | None = None
-) -> Scan:
-    scan = Scan(
-        organization_id=repo.organization_id,
-        repository_id=repo.id,
-        triggered_by_id=user.id,
-        status=ScanStatus.QUEUED,
-        source_ref=repo.github_ref,
-        archive_key=archive.key if archive else None,
-        archive_sha256=archive.sha256 if archive else None,
-        archive_bytes=archive.size if archive else None,
-        summary={},
-    )
-    db.add(scan)
-    db.flush()
-    db.add(ScanEvent(scan_id=scan.id, stage="setup", message="Scan queued", data={}))
-    return scan
-
-
-def _dispatch(db: Session, scan: Scan) -> None:
-    """Enqueue after commit. If the queue is down, say so on the scan instead of
-    leaving it queued forever."""
-    try:
-        dispatch.enqueue_scan(scan.id)
-    except Exception:
-        log.exception("scan.enqueue_failed", scan_id=str(scan.id))
-        scan.status = ScanStatus.FAILED
-        scan.error_code = "queue_unavailable"
-        scan.error_message = "The scan could not be queued because the job queue is unavailable"
-        scan.finished_at = datetime.now(UTC)
-        db.commit()
 
 
 def _add_repo(db: Session, repo: Repository) -> None:
@@ -131,7 +95,7 @@ def import_github(
         created_by_id=user.id,
     )
     _add_repo(db, repo)
-    scan = _new_scan(db, repo, user)
+    scan = new_scan(db, repo, user)
     audit(
         db,
         request,
@@ -144,7 +108,7 @@ def import_github(
         github=ref.full_name,
     )
     db.commit()
-    _dispatch(db, scan)
+    start(db, scan)
     return CreatedOut(
         repository=RepositoryOut.model_validate(repo), scan=ScanBrief.model_validate(scan)
     )
@@ -179,7 +143,7 @@ def upload_zip(
         created_by_id=user.id,
     )
     _add_repo(db, repo)
-    scan = _new_scan(db, repo, user, archive)
+    scan = new_scan(db, repo, user, archive)
     audit(
         db,
         request,
@@ -193,7 +157,7 @@ def upload_zip(
         bytes=archive.size,
     )
     db.commit()
-    _dispatch(db, scan)
+    start(db, scan)
     return CreatedOut(
         repository=RepositoryOut.model_validate(repo), scan=ScanBrief.model_validate(scan)
     )
@@ -207,7 +171,14 @@ def get_repository(repo_id: uuid.UUID, membership: Viewer, db: DB) -> Repository
     ).all()
     briefs = [ScanBrief.model_validate(s) for s in scans]
     base = RepositoryOut.model_validate(repo).model_dump(exclude={"latest_scan"})
-    return RepositoryDetail(**base, scans=briefs, latest_scan=briefs[0] if briefs else None)
+    return RepositoryDetail(
+        **base,
+        scans=briefs,
+        latest_scan=briefs[0] if briefs else None,
+        schedule=repo.schedule,
+        next_scan_at=repo.next_scan_at,
+        webhook_enabled=repo.webhook_secret is not None,
+    )
 
 
 @router.post("/{repo_id}/scans", response_model=ScanBrief, status_code=201)
@@ -220,22 +191,12 @@ def rescan(
     repo = _get_repo(db, membership, repo_id)
     archive = None
     if repo.source_type == SourceType.ZIP:
-        last = db.scalar(
-            select(Scan)
-            .where(Scan.repository_id == repo.id, Scan.archive_key.is_not(None))
-            .order_by(Scan.created_at.desc())
-            .limit(1)
-        )
-        if last is None or not get_storage().exists(last.archive_key or ""):
+        archive = last_archive(db, repo)
+        if archive is None:
             raise AppError(
                 409, "archive_missing", "No stored archive to re-scan; upload a new version"
             )
-        archive = StoredArchive(
-            key=last.archive_key or "",
-            sha256=last.archive_sha256 or "",
-            size=last.archive_bytes or 0,
-        )
-    scan = _new_scan(db, repo, user, archive)
+    scan = new_scan(db, repo, user, archive)
     audit(
         db,
         request,
@@ -246,7 +207,7 @@ def rescan(
         target_id=scan.id,
     )
     db.commit()
-    _dispatch(db, scan)
+    start(db, scan)
     return ScanBrief.model_validate(scan)
 
 
@@ -266,7 +227,7 @@ def upload_new_version(
             409, "wrong_source", "This repository is imported from GitHub; use re-scan instead"
         )
     archive = store_zip_upload(file.file, membership.organization_id)
-    scan = _new_scan(db, repo, user, archive)
+    scan = new_scan(db, repo, user, archive)
     audit(
         db,
         request,
@@ -278,7 +239,7 @@ def upload_new_version(
         sha256=archive.sha256,
     )
     db.commit()
-    _dispatch(db, scan)
+    start(db, scan)
     return ScanBrief.model_validate(scan)
 
 
