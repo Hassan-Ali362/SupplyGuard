@@ -1,0 +1,21 @@
+requests urllib3 certifi idna charset-normalizer chardet httpx httpcore aiohttp h11 websockets websocket-client
+numpy pandas scipy matplotlib seaborn scikit-learn scikit-image statsmodels sympy numba cython polars pyarrow plotly bokeh
+tensorflow keras torch torchvision torchaudio transformers tokenizers datasets accelerate huggingface-hub sentencepiece xgboost lightgbm spacy nltk gensim openai anthropic langchain tiktoken onnx onnxruntime
+django djangorestframework django-cors-headers django-filter flask flask-cors flask-login flask-sqlalchemy flask-wtf fastapi starlette uvicorn gunicorn werkzeug jinja2 markupsafe itsdangerous click tornado bottle falcon sanic pyramid
+sqlalchemy alembic psycopg2 psycopg2-binary psycopg asyncpg pymysql mysqlclient mysql-connector-python pymongo redis cassandra-driver elasticsearch peewee
+boto3 botocore s3transfer awscli google-auth google-api-core google-cloud-storage azure-core azure-identity azure-storage-blob
+pytest pytest-cov pytest-mock pytest-asyncio pytest-xdist coverage tox nox mock hypothesis faker factory-boy
+black flake8 pylint isort mypy ruff autopep8 pycodestyle pyflakes bandit pre-commit
+setuptools wheel pip virtualenv pipenv poetry poetry-core twine build packaging platformdirs filelock distlib
+pyyaml toml tomli tomlkit simplejson ujson orjson jsonschema pydantic pydantic-core marshmallow attrs cattrs msgpack protobuf grpcio
+cryptography pycryptodome pycryptodomex pycrypto pyopenssl pynacl bcrypt passlib paramiko pyjwt python-jose oauthlib requests-oauthlib authlib
+beautifulsoup4 lxml html5lib scrapy selenium playwright cssselect soupsieve
+pillow opencv-python imageio pytesseract reportlab pypdf pypdf2 openpyxl xlrd xlsxwriter python-docx python-pptx
+python-dateutil pytz tzdata arrow pendulum python-dotenv environs colorama termcolor tqdm rich typer tabulate prettytable loguru structlog
+celery kombu billiard amqp vine rq apscheduler pika kafka-python confluent-kafka
+six future typing-extensions importlib-metadata importlib-resources zipp decorator wrapt more-itertools cachetools tenacity retrying
+cffi pycparser psutil pywin32 pyserial pyusb pexpect ptyprocess docker docker-compose kubernetes ansible fabric invoke
+jupyter jupyterlab notebook ipython ipykernel ipywidgets nbconvert nbformat traitlets
+sentry-sdk prometheus-client opentelemetry-api opentelemetry-sdk newrelic stripe twilio sendgrid slack-sdk discord-py python-telegram-bot tweepy
+networkx pygments markdown docutils sphinx mkdocs mkdocs-material regex pyparsing babel dnspython email-validator
+web3 eth-account ccxt yfinance streamlit gradio dash pygame pyinstaller

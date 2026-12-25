@@ -15,6 +15,7 @@ import {
 import { AttackGraphView } from "@/components/attack-graph";
 import { CodeSection, SbomSection, SecretsSection } from "@/components/scanner-results";
 import { ComparisonSection, LicenceSection } from "@/components/sbom-insights";
+import { PackageIntelSection } from "@/components/package-intel";
 import { RiskPanel } from "@/components/risk";
 import { SeverityBadge, SeverityCounts, coverageText } from "@/components/severity";
 import { Button } from "@/components/ui/button";
@@ -54,6 +55,7 @@ const STAGES = [
   { id: "sbom", label: "SBOM", detail: "List components with Syft" },
   { id: "dependencies", label: "Dependencies", detail: "Parse lockfiles into a graph" },
   { id: "vulnerabilities", label: "Advisories", detail: "Match against OSV.dev" },
+  { id: "packages", label: "Packages", detail: "Look for signs of malice" },
   { id: "score", label: "Score", detail: "Deterministic risk score" },
 ] as const;
 
@@ -163,6 +165,9 @@ export function ScanView({ scanId }: { scanId: string }) {
       ) : null}
 
       {finished(data.status) ? <Analysis scan={data} /> : null}
+      {finished(data.status) && data.summary.packages ? (
+        <PackageIntelSection scan={data} />
+      ) : null}
       {finished(data.status) && data.summary.secrets ? <SecretsSection scan={data} /> : null}
       {finished(data.status) && data.summary.code ? <CodeSection scan={data} /> : null}
       {finished(data.status) && data.summary.sbom ? (
@@ -190,9 +195,13 @@ export function ScanView({ scanId }: { scanId: string }) {
 
 function StageTrack({ scan }: { scan: ScanDetail }) {
   const states = stageStates(scan);
+  // Scans from before a stage was added never ran it.
+  const stages = STAGES.filter(
+    ({ id }) => !finished(scan.status) || scan.events.some((e) => e.stage === id),
+  );
   return (
-    <ol className="grid grid-cols-2 gap-px overflow-hidden rounded-lg border bg-border md:grid-cols-3">
-      {STAGES.map(({ id, label, detail }, i) => {
+    <ol className="grid grid-cols-2 gap-px overflow-hidden rounded-lg border bg-border md:grid-cols-5">
+      {stages.map(({ id, label, detail }, i) => {
         const { state, ms } = states[id];
         return (
           <li key={id} className="flex items-start gap-3 bg-surface px-4 py-3.5">
@@ -530,6 +539,9 @@ function PartialNotice({ scan }: { scan: ScanDetail }) {
     reasons.push("Some matching advisories could not be retrieved.");
   if (deps && !deps.complete)
     reasons.push("One or more lockfiles could not be parsed; their packages were not checked.");
+  const packages = scan.summary.packages;
+  if (packages && packages.status !== "complete")
+    reasons.push("A package registry did not answer for every package, so some were not checked for signs of malice.");
   const secrets = scan.summary.secrets;
   const sbom = scan.summary.sbom;
   if (secrets?.status === "failed" || secrets?.status === "unavailable")

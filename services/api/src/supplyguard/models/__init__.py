@@ -2,6 +2,7 @@ from supplyguard.models.analysis import Advisory, Dependency, DependencyEdge, Fi
 from supplyguard.models.audit import AuditLog
 from supplyguard.models.base import Base
 from supplyguard.models.identity import Membership, Organization, Role, User, UserSession
+from supplyguard.models.packages import PackageAssessment
 from supplyguard.models.policy import LicensePolicy
 from supplyguard.models.repos import (
     Repository,
@@ -25,6 +26,7 @@ __all__ = [
     "LicensePolicy",
     "Membership",
     "Organization",
+    "PackageAssessment",
     "Repository",
     "Role",
     "SbomComponent",

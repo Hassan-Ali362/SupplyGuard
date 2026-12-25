@@ -32,6 +32,7 @@ from supplyguard.scanning.analysis import (
     score_scan,
 )
 from supplyguard.scanning.liveness import heartbeat, is_alive
+from supplyguard.scanning.packages import assess_packages
 from supplyguard.scanning.scanners import build_sbom, scan_code, scan_secrets
 from supplyguard.storage import archive_key, get_storage
 
@@ -44,6 +45,7 @@ STAGES = (
     "sbom",
     "dependencies",
     "vulnerabilities",
+    "packages",
     "score",
 )
 
@@ -178,13 +180,22 @@ def _run_stages(db: Session, scan: Scan, workspace: Path) -> None:
             deps = analyse_dependencies(db, scan, source_root, manifests)
         with _stage(db, scan, "vulnerabilities"):
             advisories_complete = analyse_vulnerabilities(db, scan, deps)
+        with _stage(db, scan, "packages"):
+            packages_complete = assess_packages(db, scan, deps)
         with _stage(db, scan, "score"):
             score_scan(db, scan, deps)
 
         # PARTIAL: the scan finished, but some analysis could not be done, so missing
         # findings must not be read as "no issues".
         complete = all(
-            (deps.complete, advisories_complete, secrets_complete, code_complete, sbom_complete)
+            (
+                deps.complete,
+                advisories_complete,
+                packages_complete,
+                secrets_complete,
+                code_complete,
+                sbom_complete,
+            )
         )
         scan.status = ScanStatus.COMPLETED if complete else ScanStatus.PARTIAL
         scan.current_stage = None

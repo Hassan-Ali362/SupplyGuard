@@ -187,6 +187,7 @@ export interface ScanSummary {
   manifests_truncated?: boolean;
   dependencies?: DependencySummary;
   vulnerabilities?: VulnerabilitySummary;
+  packages?: PackageIntelSummary;
   risk?: RiskAssessment;
   secrets?: ToolSummary & {
     findings?: number;
@@ -570,4 +571,40 @@ export interface SimulationPatch {
   files: string[];
   commands: string[];
   manual: string[];
+}
+
+export type PackageLevel = "confirmed" | "strong" | "potential" | "unknown" | "none";
+
+export interface PackageIntelSummary {
+  status: "complete" | "incomplete" | "unavailable";
+  model: string;
+  checked: number;
+  levels: Record<PackageLevel, number>;
+  unknown_reasons: { reason: string; count: number }[];
+  with_install_script: number;
+}
+
+export interface PackageAssessment {
+  dependency_id: string;
+  package: Finding["package"];
+  level: PackageLevel;
+  confidence: "high" | "medium" | "low";
+  points: number;
+  model: string;
+  signals: {
+    id: string;
+    category: string;
+    points: number;
+    title: string;
+    detail: string;
+    source: string;
+  }[];
+  note: string | null;
+}
+
+export interface PackageAssessmentPage {
+  status: PackageIntelSummary["status"] | "not_run";
+  summary: PackageIntelSummary | null;
+  items: PackageAssessment[];
+  total: number;
 }

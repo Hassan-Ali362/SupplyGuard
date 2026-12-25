@@ -18,6 +18,7 @@ import type {
   LicensePolicy,
   Me,
   Overview,
+  PackageAssessmentPage,
   Repository,
   RepositoryDetail,
   ScanBrief,
@@ -105,6 +106,15 @@ export function useScanCode(org: string | null, scanId: string, query: string) {
   return useQuery({
     queryKey: ["org", org ?? "", "scan", scanId, "code", query] as const,
     queryFn: () => api<CodeFindingPage>(`/orgs/${org}/scans/${scanId}/code${query}`),
+    enabled: !!org,
+    placeholderData: (prev) => prev,
+  });
+}
+
+export function useScanPackages(org: string | null, scanId: string, query: string) {
+  return useQuery({
+    queryKey: ["org", org ?? "", "scan", scanId, "packages", query] as const,
+    queryFn: () => api<PackageAssessmentPage>(`/orgs/${org}/scans/${scanId}/packages${query}`),
     enabled: !!org,
     placeholderData: (prev) => prev,
   });

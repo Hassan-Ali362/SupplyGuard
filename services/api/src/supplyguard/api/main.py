@@ -13,6 +13,7 @@ from supplyguard.api.routes import (
     graph,
     licenses,
     orgs,
+    packages,
     repositories,
     scanners,
     scans,
@@ -80,6 +81,7 @@ def create_app() -> FastAPI:
         licenses.router,
         compare.router,
         simulations.router,
+        packages.router,
     ):
         app.include_router(router, prefix="/api/v1")
 

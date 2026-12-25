@@ -34,7 +34,12 @@ What-if simulations also ask the public registries (`registry.npmjs.org`, `pypi.
 names are checked against each registry's own rules before they enter a URL, redirects are
 not followed, and the number and size of answers are limited. Only metadata is read; no
 package is downloaded or run. Names from a private index are sent if they are part of a
-simulated change. Nothing is sent until someone runs a simulation or opens the change form.
+simulated change.
+
+Every scan also asks `registry.npmjs.org` and `pypi.org` for the metadata of its npm and
+Python packages, and `api.npmjs.org` for the downloads of the few whose name resembles a
+well-known one. The answers are cached for a day. Package metadata is untrusted text: it is
+length-limited, matched against patterns and shown as plain text, never run.
 
 Names and versions reach a suggested command only if they match a strict pattern, since
 people copy those commands into a shell.

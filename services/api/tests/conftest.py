@@ -135,6 +135,47 @@ def fake_osv(monkeypatch: pytest.MonkeyPatch) -> FakeOsv:
     return fake
 
 
+class FakePackages:
+    """Stands in for the package registries. `npm` maps names to versions to the published
+    package.json; a package of the scan that is not listed gets a plain, harmless one."""
+
+    def __init__(self) -> None:
+        self.npm: dict[str, dict[str, dict]] = {}
+        self.calls: list[str] = []
+        self.answer: httpx.Response | None = None
+
+    def handle(self, request: httpx.Request) -> httpx.Response:
+        self.calls.append(str(request.url))
+        if self.answer is not None:
+            return self.answer
+        path = request.url.path
+        if request.url.host == "pypi.org":
+            return httpx.Response(200, json={"info": {"summary": "x"}, "urls": []})
+        if path.startswith("/-/package/"):
+            return httpx.Response(200, json={})
+        name, _, version = path[1:].rpartition("/")
+        if request.url.host != "registry.npmjs.org" or not name:
+            return httpx.Response(200, json={"versions": self.npm.get(path[1:], {})})
+        plain = {"description": "x", "repository": "https://example.test"}
+        found = self.npm.get(name, {version: {}}).get(version)
+        return httpx.Response(404) if found is None else httpx.Response(200, json=plain | found)
+
+
+@pytest.fixture(autouse=True)
+def fake_packages(monkeypatch: pytest.MonkeyPatch) -> FakePackages:
+    """No test reaches a real registry."""
+    from supplyguard.scanning import packages
+    from supplyguard.simulation.registry import Registry
+
+    fake = FakePackages()
+    monkeypatch.setattr(
+        packages,
+        "open_registry",
+        lambda: Registry(transport=httpx.MockTransport(fake.handle), budget=10_000),
+    )
+    return fake
+
+
 class FakeScanner:
     """Stands in for the scanner container. By default the tools succeed and find
     nothing; tests set `secrets`, `code`, `components` or `fail` ({tool: ToolResult})."""

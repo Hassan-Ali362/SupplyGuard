@@ -1,0 +1,24 @@
+react react-dom react-router react-router-dom react-redux react-scripts react-native preact vue vue-router vuex pinia svelte angular next nuxt gatsby
+redux redux-thunk reselect immer immutable mobx zustand jotai lodash lodash-es underscore ramda rxjs async bluebird moment moment-timezone dayjs date-fns luxon
+express koa fastify hapi restify connect body-parser cookie-parser cookie-session express-session cors helmet morgan multer compression serve-static finalhandler
+axios node-fetch cross-fetch isomorphic-fetch request request-promise superagent got undici needle form-data ws socket.io socket.io-client engine.io
+webpack webpack-cli webpack-dev-server rollup vite esbuild parcel turbo nodemon concurrently cross-env dotenv rimraf mkdirp glob globby minimatch chokidar fs-extra graceful-fs
+babel-core babel-loader babel-cli babel-eslint babel-runtime typescript ts-node ts-loader tslib tsx eslint prettier stylelint husky lint-staged commitlint
+jest mocha chai sinon jasmine karma ava tape vitest cypress puppeteer playwright supertest nyc istanbul enzyme jsdom cheerio
+chalk colors kleur picocolors ansi-styles strip-ansi supports-color commander yargs minimist meow inquirer prompts ora debug winston pino bunyan log4js loglevel
+uuid nanoid shortid semver validator joi yup zod ajv class-validator qs query-string url-parse path-to-regexp mime mime-types
+jsonwebtoken passport passport-local passport-jwt bcrypt bcryptjs crypto-js argon2 node-forge jose oauth
+mongoose mongodb mysql mysql2 pg pg-promise sequelize typeorm prisma knex sqlite3 better-sqlite3 redis ioredis memcached cassandra-driver elasticsearch
+graphql apollo-server apollo-client graphql-tag ejs pug handlebars mustache nunjucks marked markdown-it highlight.js prismjs dompurify sanitize-html
+jquery bootstrap tailwindcss postcss postcss-loader autoprefixer sass node-sass sass-loader less less-loader css-loader style-loader file-loader url-loader html-webpack-plugin mini-css-extract-plugin
+styled-components classnames clsx framer-motion gsap three chart.js echarts leaflet swiper slick-carousel
+aws-sdk firebase firebase-admin stripe twilio nodemailer discord.js telegraf puppeteer-core sharp canvas jimp
+through2 readable-stream inherits once wrappy concat-map balanced-match brace-expansion isarray safe-buffer string_decoder util-deprecate core-util-is object-assign
+event-stream split2 pump end-of-stream mkdirp-classic tar tar-stream unzipper archiver adm-zip jszip pako
+electron electron-builder node-gyp node-pre-gyp bindings nan node-addon-api prebuild-install
+core-js regenerator-runtime es6-promise whatwg-fetch promise q co bn.js elliptic ethers web3 solc
+gulp grunt grunt-cli gulp-sass bower browserify watchify uglify-js terser clean-css html-minifier
+http-proxy http-proxy-agent https-proxy-agent http-proxy-middleware proxy-agent agent-base http-errors http-server serve pm2 forever
+xml2js fast-xml-parser xmlbuilder js-yaml yaml toml ini csv-parse csv-parser papaparse xlsx exceljs pdfkit pdfmake
+lru-cache node-cache mitt eventemitter3 events p-limit p-queue p-map execa shelljs cross-spawn which find-up pkg-dir resolve import-fresh
+ua-parser-js cookie send etag fresh accepts vary escape-html content-type depd ms on-finished parseurl range-parser statuses type-is unpipe utils-merge

@@ -1,0 +1,7 @@
+serde serde_json serde_derive serde_yaml tokio tokio-util futures futures-util async-trait async-std rand rand_core regex log env_logger tracing tracing-subscriber
+clap clap_derive structopt anyhow thiserror libc bitflags lazy_static once_cell cfg-if itertools num num-traits num_cpus chrono time uuid url
+hyper reqwest axum actix-web warp rocket tonic prost tower tower-http http bytes mio socket2 rustls native-tls openssl ring sha2 sha1 md5 hmac aes base64 hex
+diesel sqlx rusqlite redis mongodb sea-orm syn quote proc-macro2 heck darling rayon crossbeam crossbeam-channel parking_lot dashmap hashbrown indexmap smallvec
+memchr aho-corasick bstr byteorder either semver toml tempfile walkdir glob ignore globset dirs flate2 zip tar bincode ron csv quick-xml
+criterion proptest mockall insta wasm-bindgen web-sys js-sys bindgen cc pkg-config cmake winapi windows windows-sys nix
+image nalgebra ndarray bevy wgpu winit glam egui rust_decimal bigdecimal secp256k1 ed25519-dalek curve25519-dalek

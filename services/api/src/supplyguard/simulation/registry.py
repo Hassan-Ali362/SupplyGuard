@@ -259,6 +259,36 @@ class Registry:
             install_script=entry.get("hasInstallScript") is True,
         )
 
+    def npm_manifest(self, name: str, version: str) -> dict[str, Any]:
+        """The package.json of one version, as published."""
+        if not valid_name("npm", name) or not _VERSION.match(version):
+            raise PackageNotFound(name)
+        return self._json(f"{_npm_url(name)}/{quote(version, safe='')}")
+
+    def npm_exists(self, name: str) -> bool:
+        try:
+            self._get(f"https://registry.npmjs.org/-/package/{quote(name, safe='@')}/dist-tags")
+        except PackageNotFound:
+            return False
+        return True
+
+    def npm_history(self, name: str) -> dict[str, Any]:
+        """Everything about a package: dates and publishers of all versions."""
+        return self._json(_npm_url(name))
+
+    def npm_downloads(self, name: str) -> int | None:
+        url = f"https://api.npmjs.org/downloads/point/last-week/{quote(name, safe='@/')}"
+        try:
+            count = self._json(url).get("downloads")
+        except (PackageNotFound, RegistryUnavailable):
+            return None
+        return count if isinstance(count, int) else None
+
+    def pypi_document(self, name: str, version: str | None = None) -> dict[str, Any]:
+        if not valid_name("pypi", name) or (version and not _VERSION.match(version)):
+            raise PackageNotFound(name)
+        return self._pypi(canonicalize_name(name), version)
+
     # -- PyPI --------------------------------------------------------------------------
 
     def _pypi(self, name: str, version: str | None = None) -> dict[str, Any]:
