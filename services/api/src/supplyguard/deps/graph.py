@@ -77,6 +77,52 @@ class ScanGraph:
     def registry_packages(self) -> list[Node]:
         return [n for n in self.nodes.values() if not n.is_local]
 
+    def recompute(self) -> None:
+        """Derive parents, depth, direct and dev-only status from nodes and edges."""
+        self.parents = {}
+        self._bfs_parent = {}
+        for node in self.nodes.values():
+            node.depth, node.is_direct, node.dev_only = None, False, False
+        children: dict[Ident, list[Ident]] = {}
+        for parent, child in self.edges:
+            children.setdefault(parent, []).append(child)
+            self.parents.setdefault(child, []).append(parent)
+        for lst in (*children.values(), *self.parents.values()):
+            lst.sort()
+
+        # Depth and one shortest path, by BFS from every root at once.
+        queue: deque[Ident] = deque()
+        for root in sorted(n.ident for n in self.roots):
+            self.nodes[root].depth = 0
+            self._bfs_parent[root] = None
+            queue.append(root)
+        while queue:
+            current = queue.popleft()
+            for child in children.get(current, ()):
+                if child not in self._bfs_parent:
+                    self._bfs_parent[child] = current
+                    self.nodes[child].depth = (self.nodes[current].depth or 0) + 1
+                    queue.append(child)
+
+        # Packages reachable from a root without passing through a dev dependency edge.
+        prod_reachable = {n.ident for n in self.roots}
+        queue.extend(prod_reachable)
+        while queue:
+            current = queue.popleft()
+            for child in children.get(current, ()):
+                if child not in prod_reachable and self.edges[(current, child)][0] not in DEV_KINDS:
+                    prod_reachable.add(child)
+                    queue.append(child)
+
+        for node in self.nodes.values():
+            if node.is_root or node.first_party:
+                continue
+            node.is_direct = any(
+                self.nodes[p].first_party and self.edges[(p, node.ident)][0] not in INDIRECT_KINDS
+                for p in self.parents.get(node.ident, ())
+            )
+            node.dev_only = node.depth is not None and node.ident not in prod_reachable
+
     def path_info(self, target: Ident) -> PathInfo:
         shortest = self._shortest(target)
         paths, count, truncated = self._enumerate(target)
@@ -181,43 +227,5 @@ def merge(graphs: list[LockGraph]) -> ScanGraph:
             if current is None or _KIND_RANK.get(edge.kind, 9) < _KIND_RANK.get(current[0], 9):
                 sg.edges[pair] = (edge.kind, edge.spec)
 
-    children: dict[Ident, list[Ident]] = {}
-    for parent, child in sg.edges:
-        children.setdefault(parent, []).append(child)
-        sg.parents.setdefault(child, []).append(parent)
-    for lst in (*children.values(), *sg.parents.values()):
-        lst.sort()
-
-    # Depth and one shortest path, by BFS from every root at once.
-    queue: deque[Ident] = deque()
-    for root in sorted(n.ident for n in sg.roots):
-        sg.nodes[root].depth = 0
-        sg._bfs_parent[root] = None
-        queue.append(root)
-    while queue:
-        current = queue.popleft()
-        for child in children.get(current, ()):
-            if child not in sg._bfs_parent:
-                sg._bfs_parent[child] = current
-                sg.nodes[child].depth = (sg.nodes[current].depth or 0) + 1
-                queue.append(child)
-
-    # Packages reachable from a root without passing through a dev dependency edge.
-    prod_reachable = {n.ident for n in sg.roots}
-    queue.extend(prod_reachable)
-    while queue:
-        current = queue.popleft()
-        for child in children.get(current, ()):
-            if child not in prod_reachable and sg.edges[(current, child)][0] not in DEV_KINDS:
-                prod_reachable.add(child)
-                queue.append(child)
-
-    for node in sg.nodes.values():
-        if node.is_root or node.first_party:
-            continue
-        node.is_direct = any(
-            sg.nodes[p].first_party and sg.edges[(p, node.ident)][0] not in INDIRECT_KINDS
-            for p in sg.parents.get(node.ident, ())
-        )
-        node.dev_only = node.depth is not None and node.ident not in prod_reachable
+    sg.recompute()
     return sg

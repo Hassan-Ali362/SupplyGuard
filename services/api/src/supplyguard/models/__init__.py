@@ -12,6 +12,7 @@ from supplyguard.models.repos import (
     SourceType,
 )
 from supplyguard.models.scanners import CodeFinding, SbomComponent, SecretFinding
+from supplyguard.models.simulation import Simulation
 
 __all__ = [
     "Advisory",
@@ -32,6 +33,7 @@ __all__ = [
     "ScanManifest",
     "ScanStatus",
     "SecretFinding",
+    "Simulation",
     "SourceType",
     "User",
     "UserSession",

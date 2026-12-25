@@ -59,6 +59,8 @@ class Settings(BaseSettings):
     rate_login: tuple[int, int] = (10, 300)
     rate_register: tuple[int, int] = (5, 3600)
     rate_scan_create: tuple[int, int] = (30, 3600)
+    rate_simulation: tuple[int, int] = (60, 3600)
+    rate_registry_lookup: tuple[int, int] = (300, 3600)
 
 
 @lru_cache

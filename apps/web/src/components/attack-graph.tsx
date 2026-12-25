@@ -22,7 +22,7 @@ import { SeverityBadge } from "@/components/severity";
 import { Skeleton } from "@/components/ui/skeleton";
 import { errorMessage } from "@/lib/api";
 import { qs, useAttackGraph, useOrgId, useScanFindings } from "@/lib/queries";
-import type { AttackGraph as Graph, GraphNode } from "@/lib/types";
+import type { ChangeState, GraphEdge, GraphNode } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 const COL = 250;
@@ -37,6 +37,11 @@ const WORST_COLOR: Record<string, string> = {
   unknown: "var(--unknown)",
 };
 
+const STATE_COLOR: Partial<Record<ChangeState, string>> = {
+  added: "var(--signal)",
+  removed: "var(--muted-foreground)",
+};
+
 type PkgNode = Node<{ pkg: GraphNode; selected: boolean }, "pkg">;
 
 function PackageNode({ data }: NodeProps<PkgNode>) {
@@ -47,18 +52,26 @@ function PackageNode({ data }: NodeProps<PkgNode>) {
       className={cn(
         "w-[210px] rounded-md border bg-surface px-2.5 py-1.5 text-left shadow-sm",
         pkg.kind === "root" && "border-signal/60",
+        pkg.state === "added" && "border-signal/70 bg-signal/10",
+        pkg.state === "removed" && "border-dashed opacity-60",
         selected && "ring-2 ring-signal",
       )}
       style={color ? { borderLeft: `3px solid ${color}` } : undefined}
     >
       <Handle type="target" position={Position.Left} className="!size-1.5 !border-0 !bg-border" />
-      <p className="truncate font-mono text-[11px] leading-tight text-foreground" title={`${pkg.name}@${pkg.version}`}>
+      <p
+        className={cn(
+          "truncate font-mono text-[11px] leading-tight text-foreground",
+          pkg.state === "removed" && "line-through",
+        )}
+        title={`${pkg.name}@${pkg.version}`}
+      >
         {pkg.name}
       </p>
       <p className="truncate text-[10px] leading-tight text-muted-foreground">
         {pkg.kind === "root"
           ? `project · ${pkg.version}`
-          : `${pkg.version}${pkg.dev_only ? " · dev" : ""}${pkg.findings ? ` · ${pkg.findings} advisor${pkg.findings === 1 ? "y" : "ies"}` : ""}`}
+          : `${pkg.state && pkg.state !== "same" ? `${pkg.state} · ` : ""}${pkg.version}${pkg.dev_only ? " · dev" : ""}${pkg.findings ? ` · ${pkg.findings} advisor${pkg.findings === 1 ? "y" : "ies"}` : ""}`}
       </p>
       <Handle type="source" position={Position.Right} className="!size-1.5 !border-0 !bg-border" />
     </div>
@@ -68,7 +81,7 @@ function PackageNode({ data }: NodeProps<PkgNode>) {
 const nodeTypes = { pkg: PackageNode };
 
 /** Deterministic layered layout: one column per dependency depth, worst first. */
-function layout(graph: Graph, selectedId: string | null) {
+function layout(graph: { nodes: GraphNode[]; edges: GraphEdge[] }, selectedId: string | null) {
   const byLayer = new Map<number, GraphNode[]>();
   for (const n of graph.nodes) byLayer.set(n.layer, [...(byLayer.get(n.layer) ?? []), n]);
   const tallest = Math.max(...Array.from(byLayer.values(), (l) => l.length), 1);
@@ -91,12 +104,55 @@ function layout(graph: Graph, selectedId: string | null) {
     source: e.source,
     target: e.target,
     style: {
-      stroke: vulnerable.has(e.target) ? "var(--muted-foreground)" : "var(--border)",
-      strokeDasharray: e.kind === "dev" || e.kind === "indirect-dev" ? "4 3" : undefined,
+      stroke: (e.state && STATE_COLOR[e.state]) ?? (vulnerable.has(e.target) ? "var(--muted-foreground)" : "var(--border)"),
+      strokeDasharray: e.state === "removed" ? "2 4" : e.kind === "dev" || e.kind === "indirect-dev" ? "4 3" : undefined,
       strokeWidth: 1.2,
     },
   }));
   return { nodes, edges };
+}
+
+/** The drawing itself, shared by the attack graph and the what-if comparison. */
+export function GraphCanvas({
+  graph,
+  selected,
+  onSelect,
+}: {
+  graph: { nodes: GraphNode[]; edges: GraphEdge[] };
+  selected: string | null;
+  onSelect: (id: string | null) => void;
+}) {
+  const flow = useMemo(() => layout(graph, selected), [graph, selected]);
+  return (
+    <ReactFlow
+      nodes={flow.nodes}
+      edges={flow.edges}
+      nodeTypes={nodeTypes}
+      colorMode="dark"
+      fitView
+      fitViewOptions={{ padding: 0.15 }}
+      minZoom={0.1}
+      maxZoom={1.75}
+      nodesConnectable={false}
+      elementsSelectable={false}
+      onNodeClick={(_, node) => onSelect(node.id === selected ? null : node.id)}
+      onPaneClick={() => onSelect(null)}
+      proOptions={{ hideAttribution: true }}
+    >
+      <Background gap={24} size={1} color="var(--border)" />
+      <Controls showInteractive={false} />
+      <MiniMap
+        pannable
+        zoomable
+        nodeColor={(n) => {
+          const pkg = (n.data as PkgNode["data"]).pkg;
+          return pkg.worst ? WORST_COLOR[pkg.worst] : pkg.kind === "root" ? "var(--signal)" : "var(--muted)";
+        }}
+        maskColor="color-mix(in oklab, var(--background) 70%, transparent)"
+        style={{ background: "var(--surface)" }}
+      />
+    </ReactFlow>
+  );
 }
 
 export function AttackGraphView({ scanId }: { scanId: string }) {
@@ -104,11 +160,10 @@ export function AttackGraphView({ scanId }: { scanId: string }) {
   const [includeDev, setIncludeDev] = useState(false);
   const [selected, setSelected] = useState<string | null>(null);
   const graph = useAttackGraph(orgId, scanId, includeDev);
-  const flow = useMemo(() => (graph.data ? layout(graph.data, selected) : null), [graph.data, selected]);
   const selectedNode = graph.data?.nodes.find((n) => n.id === selected) ?? null;
 
   if (graph.isError) return <p className="px-4 py-6 text-sm text-sev-critical">{errorMessage(graph.error)}</p>;
-  if (!graph.data || !flow) return <Skeleton className="h-[520px] w-full" />;
+  if (!graph.data) return <Skeleton className="h-[520px] w-full" />;
 
   return (
     <div className="space-y-2 pt-2">
@@ -139,34 +194,7 @@ export function AttackGraphView({ scanId }: { scanId: string }) {
             {includeDev ? "Nothing to show." : "No vulnerable production packages. Include dev-only packages to see the rest."}
           </p>
         ) : (
-          <ReactFlow
-            nodes={flow.nodes}
-            edges={flow.edges}
-            nodeTypes={nodeTypes}
-            colorMode="dark"
-            fitView
-            fitViewOptions={{ padding: 0.15 }}
-            minZoom={0.1}
-            maxZoom={1.75}
-            nodesConnectable={false}
-            elementsSelectable={false}
-            onNodeClick={(_, node) => setSelected(node.id === selected ? null : node.id)}
-            onPaneClick={() => setSelected(null)}
-            proOptions={{ hideAttribution: true }}
-          >
-            <Background gap={24} size={1} color="var(--border)" />
-            <Controls showInteractive={false} />
-            <MiniMap
-              pannable
-              zoomable
-              nodeColor={(n) => {
-                const pkg = (n.data as PkgNode["data"]).pkg;
-                return pkg.worst ? WORST_COLOR[pkg.worst] : pkg.kind === "root" ? "var(--signal)" : "var(--muted)";
-              }}
-              maskColor="color-mix(in oklab, var(--background) 70%, transparent)"
-              style={{ background: "var(--surface)" }}
-            />
-          </ReactFlow>
+          <GraphCanvas graph={graph.data} selected={selected} onSelect={setSelected} />
         )}
         {selectedNode ? (
           <NodeDetail scanId={scanId} node={selectedNode} onClose={() => setSelected(null)} />
@@ -194,6 +222,14 @@ function NodeDetail({ scanId, node, onClose }: { scanId: string; node: GraphNode
           <X className="size-4" />
         </button>
       </div>
+      {node.kind === "package" && !node.is_local ? (
+        <Link
+          href={`/scans/${scanId}/what-if?package=${node.id}`}
+          className="block border-b px-3 py-2 text-xs text-signal hover:underline"
+        >
+          What if I change this package?
+        </Link>
+      ) : null}
       {node.findings === 0 ? (
         <p className="px-3 py-3 text-xs text-muted-foreground">
           {node.kind === "root"

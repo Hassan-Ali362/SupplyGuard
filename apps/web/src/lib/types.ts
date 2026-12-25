@@ -71,6 +71,8 @@ export interface RiskAssessment {
   };
 }
 
+export type ChangeState = "same" | "added" | "removed";
+
 export interface GraphNode {
   id: string;
   name: string;
@@ -84,11 +86,19 @@ export interface GraphNode {
   findings: number;
   worst: Severity | "malicious" | null;
   advisories: string[];
+  state?: ChangeState; // only in a what-if comparison
+}
+
+export interface GraphEdge {
+  source: string;
+  target: string;
+  kind: string;
+  state?: ChangeState;
 }
 
 export interface AttackGraph {
   nodes: GraphNode[];
-  edges: { source: string; target: string; kind: string }[];
+  edges: GraphEdge[];
   vulnerable_total: number;
   vulnerable_shown: number;
   truncated: boolean;
@@ -454,4 +464,110 @@ export interface Ecosystem {
   tools: string[];
   analysis_supported: boolean;
   analysed_formats: string[];
+}
+
+export type SimulationChange =
+  | { type: "remove"; dependency_id: string; label?: string }
+  | { type: "upgrade"; dependency_id: string; version: string; force?: boolean; label?: string }
+  | { type: "replace"; dependency_id: string; name: string; version?: string; label?: string }
+  | { type: "fix_severe" };
+
+export interface SimulationBrief {
+  id: string;
+  scan_id: string;
+  changes: SimulationChange[];
+  status: "queued" | "running" | "completed" | "failed";
+  error: string | null;
+  created_at: string;
+  finished_at: string | null;
+  score_before: number | null;
+  score_after: number | null;
+}
+
+export interface SimulationSide {
+  score: number | null;
+  rating: RiskRating;
+  coverage: RiskAssessment["coverage"];
+  raw_points: number;
+  floors_applied: { rule: string; minimum: number }[];
+  packages: number;
+  findings: number;
+  by_severity: Record<Severity, number>;
+  malicious: number;
+  vulnerable_packages: number;
+}
+
+export interface SimulatedFinding {
+  ecosystem: string;
+  name: string;
+  versions: string[];
+  advisory_id: string;
+  summary: string | null;
+  severity: Severity;
+  malicious: boolean;
+  dev_only: boolean;
+}
+
+export interface PackageChange {
+  ecosystem: string;
+  name: string;
+  from: string[];
+  to: string[];
+  kept: string[];
+}
+
+type Listed<T> = { total: number; items: T[] };
+
+export interface SimulationResult {
+  before: SimulationSide;
+  after: SimulationSide;
+  findings: Record<"fixed" | "introduced" | "remaining", Listed<SimulatedFinding>>;
+  packages: Record<"added" | "removed" | "changed", Listed<PackageChange>>;
+  edges: { added: number; removed: number };
+  fixes: {
+    package: string;
+    to: string | null;
+    how: "declared" | "within_ranges" | "forced" | "gone" | null;
+    reason: string | null;
+  }[];
+  conflicts: { package: string; required_by: string; spec: string | null; message: string }[];
+  breaking: { package: string; from: string | null; reasons: string[] }[];
+  licenses: {
+    items: {
+      package: string;
+      from: string | null;
+      to: string;
+      new_package: boolean;
+      action: LicenseAction | null;
+    }[];
+    unknown: number;
+    not_checked: number;
+    policy: boolean;
+  };
+  graph: { nodes: GraphNode[]; edges: GraphEdge[]; truncated: boolean };
+  checked_with_osv: number;
+  incomplete: string[];
+}
+
+export interface Simulation extends SimulationBrief {
+  result: SimulationResult | null;
+}
+
+export interface ChangeOptions {
+  dependency_id: string;
+  ecosystem: string;
+  name: string;
+  version: string;
+  is_direct: boolean;
+  latest: string | null;
+  versions: { version: string; advisories: number | null; breaking: boolean | null }[];
+  known_advisories: number;
+  parents: { id: string; name: string; version: string; first_party: boolean; spec: string | null }[];
+}
+
+export interface SimulationPatch {
+  diff: string;
+  files: string[];
+  commands: string[];
+  manual: string[];
 }

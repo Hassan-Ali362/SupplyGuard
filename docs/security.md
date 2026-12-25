@@ -29,6 +29,16 @@ The vulnerability stage sends **only package names and versions** to the fixed O
 API (`SG_OSV_API_URL`); never file contents or repository names. Advisory ids from
 responses are validated before being used in a URL, and response bodies are size-capped.
 
+What-if simulations also ask the public registries (`registry.npmjs.org`, `pypi.org`,
+`index.crates.io`, `proxy.golang.org`) about the packages involved. The hosts are fixed,
+names are checked against each registry's own rules before they enter a URL, redirects are
+not followed, and the number and size of answers are limited. Only metadata is read; no
+package is downloaded or run. Names from a private index are sent if they are part of a
+simulated change. Nothing is sent until someone runs a simulation or opens the change form.
+
+Names and versions reach a suggested command only if they match a strict pattern, since
+people copy those commands into a shell.
+
 ## Scanner tools (`services/scanner`)
 
 Gitleaks, Syft and Semgrep are third-party programs reading hostile input, so they run in their own

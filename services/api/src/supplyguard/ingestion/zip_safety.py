@@ -15,6 +15,7 @@ import os
 import re
 import stat
 import zipfile
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
@@ -159,6 +160,29 @@ def inspect_zip(path: Path, limits: Limits) -> int:
         if not any(not info.is_dir() for info, _ in plan):
             raise _reject("Archive contains no files")
         return len(plan)
+
+
+def read_texts(
+    path: Path, limits: Limits, wanted: Callable[[str], bool], max_bytes: int = 1024 * 1024
+) -> dict[str, str]:
+    """Small text files of a stored archive, by the path they have in the scan."""
+    out: dict[str, str] = {}
+    with _open_zip(path) as zf:
+        plan, _ = _plan(zf, limits)
+        root = _common_root(plan)
+        for info, rel in plan:
+            name = str(PurePosixPath(*rel.parts[1:]) if root else rel)
+            if info.is_dir() or info.file_size > max_bytes or not wanted(name):
+                continue
+            with zf.open(info) as handle:
+                data = handle.read(max_bytes + 1)
+            if len(data) > max_bytes or len(out) >= 2000:
+                continue
+            try:
+                out[name] = data.decode("utf-8")
+            except UnicodeDecodeError:
+                continue
+    return out
 
 
 def extract_zip(path: Path, dest: Path, limits: Limits) -> ExtractionResult:

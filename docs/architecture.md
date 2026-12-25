@@ -62,6 +62,26 @@ instead, strips hop-by-hop headers, and reads the API address at runtime.
 The UI polls a scan only while it is `queued` or `running`; all progress shown comes from
 recorded events.
 
+## What-if simulation
+
+`POST …/scans/{id}/simulations` stores the requested changes and queues `simulations.run`.
+The worker copies the scan's graph and applies each change to the copy
+(`simulation/engine.py`), so the scan stays as it was:
+
+1. A new version's dependencies come from the registry's metadata. An installed version that
+   fits is reused; otherwise the version the package manager would normally pick is added.
+   npm can install two versions side by side, Cargo only incompatible ones, Python and Go one.
+2. Packages nothing needs any more are dropped, and depth and dev-only status recomputed.
+3. Package versions the scan did not have are looked up in OSV.dev. Both sides are scored
+   by the same code as scans.
+4. "Fix every critical and high finding" tries, per package: a version that the requesting
+   packages accept, then an override (npm, pnpm, Yarn, uv, PDM), and otherwise says why not.
+
+Known limits, shown with each result where they apply: Python markers are evaluated for
+Linux and CPython 3.13; Cargo features are not resolved; flat lockfiles do not record what
+brings a package in. The patch (`simulation/patch.py`) edits text and is checked by parsing
+the file again; lockfiles are left to the package manager.
+
 ## Data model (current)
 
 ```
@@ -71,6 +91,7 @@ users ─< memberships >─ organizations ─< repositories ─< scans ─< scan
                                                             ├──< secret_findings
                                                             ├──< code_findings
                                                             ├──< sbom_components
+                                                            ├──< simulations
                                                             └──< findings >── advisories (global)
 ```
 

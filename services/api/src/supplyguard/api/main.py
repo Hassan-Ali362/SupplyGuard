@@ -16,6 +16,7 @@ from supplyguard.api.routes import (
     repositories,
     scanners,
     scans,
+    simulations,
 )
 from supplyguard.config import get_settings
 from supplyguard.db import get_engine
@@ -78,6 +79,7 @@ def create_app() -> FastAPI:
         scanners.router,
         licenses.router,
         compare.router,
+        simulations.router,
     ):
         app.include_router(router, prefix="/api/v1")
 

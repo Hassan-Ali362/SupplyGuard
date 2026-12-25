@@ -41,6 +41,13 @@ def run_scan_task(scan_id: str) -> None:
     run_scan(uuid.UUID(scan_id))
 
 
+@celery_app.task(name="simulations.run", soft_time_limit=240, time_limit=270)
+def run_simulation_task(simulation_id: str) -> None:
+    from supplyguard.simulation.service import run_simulation
+
+    run_simulation(uuid.UUID(simulation_id))
+
+
 def _watch_scans() -> None:
     from supplyguard.logging import log
     from supplyguard.scanning.liveness import BEAT_SECONDS

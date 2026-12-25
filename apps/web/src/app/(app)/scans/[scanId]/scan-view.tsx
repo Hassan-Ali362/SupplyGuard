@@ -17,6 +17,7 @@ import { CodeSection, SbomSection, SecretsSection } from "@/components/scanner-r
 import { ComparisonSection, LicenceSection } from "@/components/sbom-insights";
 import { RiskPanel } from "@/components/risk";
 import { SeverityBadge, SeverityCounts, coverageText } from "@/components/severity";
+import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 
@@ -120,7 +121,16 @@ export function ScanView({ scanId }: { scanId: string }) {
             Scan <span className="font-mono text-base text-muted-foreground">{data.id.slice(0, 8)}</span>
           </span>
         }
-        actions={<ScanStatusBadge status={data.status} stage={data.current_stage} className="text-sm" />}
+        actions={
+          <>
+            <ScanStatusBadge status={data.status} stage={data.current_stage} className="text-sm" />
+            {finished(data.status) && data.summary.dependencies?.total ? (
+              <Button asChild variant="outline" size="sm">
+                <Link href={`/scans/${data.id}/what-if`}>What if…</Link>
+              </Button>
+            ) : null}
+          </>
+        }
       />
 
       <StageTrack scan={data} />

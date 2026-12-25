@@ -4,7 +4,7 @@ A software supply chain security analyzer. It ingests a repository (ZIP upload o
 GitHub URL), takes an immutable snapshot of it, and analyses what the software is built
 from and what that exposes it to.
 
-> **Status: phases 0–3, and 4 (secrets, code checks, SBOM, licence policies, Python, Go and Rust).** Ingestion, scan orchestration, authentication and tenant
+> **Status: phases 0–5.** Ingestion, scan orchestration, authentication and tenant
 > isolation, and **npm-family, Python, Go and Rust dependency analysis against OSV.dev** work end to end.
 > Other ecosystems are detected but not yet analysed, and the UI says so. No finding is
 > ever shown that a real advisory source did not produce. See [Roadmap](#roadmap).
@@ -26,6 +26,8 @@ from and what that exposes it to.
 | SBOM | Syft inventory of every ecosystem it recognises, searchable by name and licence, with CycloneDX and SPDX export. Components are grouped by licence type as an aid, not legal advice. Listing a component is not a vulnerability check. |
 | Licence policy | Per workspace: allow, review or refuse each licence group, with exceptions for single licences. Applied to every scan, old and new. Nothing is judged until a policy is saved. Syft works offline from lockfiles, so many Python, Go and Rust components have no licence data. |
 | SBOM comparison | Components added, removed or updated since the previous scan of a repository, or any other scan of it, with licence changes. |
+| What-if simulation | Try removing, upgrading, downgrading or replacing packages, or fixing every critical and high finding, on a copy of a scan. Shows the predicted score, findings fixed and introduced, version conflicts, likely breaking changes, licence changes and a graph of the difference. New versions are resolved from public registry data, so the result is a prediction, and gaps are listed. Private registries are not consulted. |
+| Remediation patch | A diff of `package.json`, `pyproject.toml`, `Pipfile`, requirements files, `Cargo.toml` or `go.mod` to review and apply yourself, with the command that refreshes the lockfile. SupplyGuard never changes a repository. Edits it cannot make safely are described instead. |
 | Attack graph | Interactive React Flow graph of every path from the project to each vulnerable package. It is laid out by dependency depth (very large graphs are cut to shortest paths, and say so), can include or hide dev-only packages, and lists each package's advisories. |
 | Vulnerabilities & malicious packages | Every registry package checked against OSV.dev (GHSA, OpenSSF malicious packages and more). Severity comes from the advisory's own rating, else its CVSS v3 vector, else "unknown". Fixed versions, affected ranges, dependency paths and deterministic remediation text per finding. If OSV.dev is unreachable the scan is marked **partial**, never clean. |
 | Detection | Manifests, lockfiles and container files for npm/pnpm/Yarn/Bun, Python (pip/Poetry/uv/Pipenv/PDM), Maven/Gradle, NuGet, Go, Cargo, Composer, Bundler, Docker/Compose; language breakdown; manifests lacking a lockfile are flagged. Detection is **not** analysis. |
@@ -79,6 +81,7 @@ services/api/        FastAPI, SQLAlchemy 2.1, Alembic, Celery — one image, thr
     api/             routes, schemas, dependencies (auth, tenant scoping, audit)
     ingestion/       zip_safety, github, manifests, uploads
     scanning/        pipeline (stages), dispatch
+    simulation/      what-if engine, registry clients, version ranges, patches
     security/        passwords, sessions, rate limiting, middleware
     models/          SQLAlchemy models
   migrations/        Alembic
@@ -99,8 +102,8 @@ docs/                architecture and security notes
 | 4a | Isolated scanner container: Gitleaks secrets, Semgrep code checks, Syft SBOM, licence groups | ✅ |
 | 4b | Python dependencies checked for vulnerabilities (Poetry, uv, PDM, Pipenv, pip) | ✅ |
 | 4c | Go and Rust dependencies, licence policies, SBOM comparison between scans | ✅ |
-| 5 | What-If simulation (remove / upgrade / replace / parent update / resolve criticals), remediation patches | next |
-| 6 | Malicious-package intelligence | |
+| 5 | What-If simulation (remove / upgrade / replace / parent update / resolve criticals), remediation patches | ✅ |
+| 6 | Malicious-package intelligence | next |
 | 7 | AI Security Analyst (provider-independent; Groq adapter first) | |
 | 8 | Policies, monitoring, webhooks, posture timeline, container scanning | |
 | 9 | Hardening, performance, deployment | |

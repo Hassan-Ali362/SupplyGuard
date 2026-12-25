@@ -53,6 +53,10 @@ class Dependency(UUIDPk, Base):
     is_root: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     # Local workspace/file/link packages: part of the graph, never looked up in registries.
     is_local: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    # The project's own code: roots and workspace members.
+    first_party: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="false"
+    )
     is_direct: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     # Reachable only through development dependencies.
     dev_only: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)

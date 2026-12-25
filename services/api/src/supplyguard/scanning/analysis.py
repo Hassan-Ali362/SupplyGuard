@@ -358,6 +358,7 @@ def analyse_dependencies(
             "purl": n.purl,
             "is_root": n.is_root,
             "is_local": n.is_local,
+            "first_party": n.first_party,
             "is_direct": n.is_direct,
             "dev_only": n.dev_only,
             "optional": n.optional,
@@ -496,7 +497,7 @@ def _parse_ts(value: str) -> datetime | None:
         return None
 
 
-def _load_advisories(db: Session, client: OsvClient, wanted: dict[str, str]) -> dict[str, Advisory]:
+def load_advisories(db: Session, client: OsvClient, wanted: dict[str, str]) -> dict[str, Advisory]:
     """Advisories by id; reuses stored records unless OSV reports a newer revision."""
     stored = {a.id: a for a in db.scalars(select(Advisory).where(Advisory.id.in_(list(wanted))))}
     stale = []
@@ -525,6 +526,48 @@ def _load_advisories(db: Session, client: OsvClient, wanted: dict[str, str]) -> 
     return {a.id: a for a in db.scalars(select(Advisory).where(Advisory.id.in_(list(wanted))))}
 
 
+@dataclass
+class PackageMatches:
+    """Advisories that apply to one package version, duplicates folded together."""
+
+    matches: list[tuple[Advisory, dict[str, str], advisories.PackageMatch, list[str]]]
+    notices: list[dict[str, str | None]]  # e.g. "unmaintained"; not vulnerabilities
+    missing: set[str]
+    withdrawn: int
+
+
+def match_package(
+    key: tuple[str, str, str], vulns: list[dict[str, str]], records: dict[str, Advisory]
+) -> PackageMatches:
+    ecosystem, name, version = OSV_ECOSYSTEMS[key[0]], key[1], key[2]
+    out = PackageMatches([], [], set(), 0)
+    current: list[tuple[Advisory, dict[str, str]]] = []
+    for vuln in vulns:
+        advisory = records.get(vuln["id"])
+        if advisory is None:
+            out.missing.add(vuln["id"])
+        elif advisory.withdrawn is not None:
+            out.withdrawn += 1
+        elif kind := advisories.notice_kind(advisory.raw, ecosystem, name):
+            out.notices.append(
+                {
+                    "id": advisory.id,
+                    "kind": kind,
+                    "package": name,
+                    "version": version,
+                    "summary": advisory.summary,
+                }
+            )
+        else:
+            current.append((advisory, vuln))
+    merged = advisories.merge_duplicates({a.id: a.aliases for a, _ in current})
+    for advisory, vuln in current:
+        if advisory.id in merged:
+            check = advisories.match(advisory.raw, ecosystem, name, version)
+            out.matches.append((advisory, vuln, check, merged[advisory.id]))
+    return out
+
+
 def analyse_vulnerabilities(db: Session, scan: Scan, deps: DependencyResult) -> bool:
     """Returns False if the advisory source could not be fully consulted."""
     sg = deps.graph
@@ -534,7 +577,7 @@ def analyse_vulnerabilities(db: Session, scan: Scan, deps: DependencyResult) -> 
         with OsvClient(cache=get_redis()) as client:
             hits = client.query(packages)
             wanted = {v["id"]: v.get("modified", "") for vs in hits.values() for v in vs}
-            records = _load_advisories(db, client, wanted)
+            records = load_advisories(db, client, wanted)
     except OsvUnavailable as exc:
         log.warning("osv.unavailable", scan_id=str(scan.id), error=str(exc))
         db.rollback()
@@ -569,45 +612,13 @@ def analyse_vulnerabilities(db: Session, scan: Scan, deps: DependencyResult) -> 
         if dep_id is None:
             continue
         paths = None
-        ecosystem = OSV_ECOSYSTEMS[node.ecosystem]
-        informational = {}
-        for vuln in vulns:
-            record = records.get(vuln["id"])
-            if record is None or record.withdrawn is not None:
-                continue
-            if kind := advisories.notice_kind(record.raw, ecosystem, node.name):
-                informational[record.id] = kind
-                notices.append(
-                    {
-                        "id": record.id,
-                        "kind": kind,
-                        "package": node.name,
-                        "version": node.version,
-                        "summary": record.summary,
-                    }
-                )
-        vulns = [v for v in vulns if v["id"] not in informational]
-        merged = advisories.merge_duplicates(
-            {
-                v["id"]: records[v["id"]].aliases
-                for v in vulns
-                if v["id"] in records and records[v["id"]].withdrawn is None
-            }
-        )
-        duplicates = {d for twins in merged.values() for d in twins}
-        for vuln in vulns:
-            if vuln["id"] in duplicates:
-                continue
-            advisory = records.get(vuln["id"])
-            if advisory is None:
-                missing.add(vuln["id"])
-                continue
-            if advisory.withdrawn is not None:
-                withdrawn += 1
-                continue
+        result = match_package(key, vulns, records)
+        notices += result.notices
+        missing |= result.missing
+        withdrawn += result.withdrawn
+        for advisory, vuln, check, twins in result.matches:
             if paths is None:
                 paths = sg.path_info(node.ident)
-            check = advisories.match(advisory.raw, ecosystem, node.name, node.version)
             tool = deps.tools.get(min(node.sources), "npm") if node.sources else "npm"
             label = {i: sg.nodes[i].label for p in paths.paths for i in p}
             db.add(
@@ -625,7 +636,7 @@ def analyse_vulnerabilities(db: Session, scan: Scan, deps: DependencyResult) -> 
                     evidence={
                         "source": "osv.dev",
                         "osv_modified": vuln.get("modified"),
-                        "also_reported_as": merged.get(advisory.id, []),
+                        "also_reported_as": twins,
                         "range_check": {
                             True: "confirmed",
                             False: "not_confirmed",

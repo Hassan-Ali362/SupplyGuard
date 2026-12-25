@@ -9,13 +9,16 @@ import tempfile
 from contextlib import contextmanager
 from pathlib import Path
 
+# Test runs with different shard numbers use separate databases, so they can overlap.
+_shard = os.environ.get("SG_TEST_SHARD", "")
 _tmp = Path(tempfile.mkdtemp(prefix="sg-tests-"))
 _db_url = os.environ.get(
     "SG_DATABASE_URL", "postgresql+psycopg://supplyguard:supplyguard@localhost:5432/supplyguard"
 )
-os.environ["SG_DATABASE_URL"] = _db_url.rsplit("/", 1)[0] + "/supplyguard_test"
+os.environ["SG_DATABASE_URL"] = _db_url.rsplit("/", 1)[0] + "/supplyguard_test" + _shard
 os.environ["SG_REDIS_URL"] = (
-    os.environ.get("SG_REDIS_URL", "redis://localhost:6379/0").rsplit("/", 1)[0] + "/15"
+    os.environ.get("SG_REDIS_URL", "redis://localhost:6379/0").rsplit("/", 1)[0]
+    + f"/{15 - int(_shard or 0)}"
 )
 os.environ["SG_STORAGE_ROOT"] = str(_tmp / "storage")
 os.environ["SG_WORKSPACE_ROOT"] = str(_tmp / "workspaces")
@@ -27,7 +30,7 @@ import pytest  # noqa: E402
 from alembic import command  # noqa: E402
 from alembic.config import Config  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
-from sqlalchemy import text  # noqa: E402
+from sqlalchemy import create_engine, text  # noqa: E402
 
 from supplyguard.db import get_engine  # noqa: E402
 from supplyguard.models import Base  # noqa: E402
@@ -39,6 +42,14 @@ ORIGIN = "http://localhost:3000"
 @pytest.fixture(scope="session")
 def _migrated() -> None:
     """Build the schema through the real migrations, so tests also verify them."""
+    if _shard:
+        admin = create_engine(_db_url, isolation_level="AUTOCOMMIT")
+        name = f"supplyguard_test{int(_shard)}"
+        with admin.connect() as conn:
+            known = conn.scalar(text("SELECT 1 FROM pg_database WHERE datname = :n"), {"n": name})
+            if not known:
+                conn.execute(text(f'CREATE DATABASE "{name}"'))
+        admin.dispose()
     with get_engine().begin() as conn:
         conn.execute(text("DROP SCHEMA public CASCADE; CREATE SCHEMA public;"))
     cfg = Config(str(Path(__file__).parent.parent / "alembic.ini"))

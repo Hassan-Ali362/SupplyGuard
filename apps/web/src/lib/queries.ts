@@ -6,6 +6,7 @@ import { ApiError, api } from "@/lib/api";
 import { useOrgStore } from "@/lib/org-store";
 import type {
   AttackGraph,
+  ChangeOptions,
   CodeFindingPage,
   Comparison,
   ComponentPage,
@@ -22,6 +23,10 @@ import type {
   ScanBrief,
   ScanDetail,
   SecretPage,
+  Simulation,
+  SimulationBrief,
+  SimulationChange,
+  SimulationPatch,
 } from "@/lib/types";
 
 export const keys = {
@@ -137,6 +142,57 @@ export function useLicensePolicy(org: string | null) {
     queryKey: ["org", org ?? "", "license-policy"] as const,
     queryFn: () => api<LicensePolicy>(`/orgs/${org}/license-policy`),
     enabled: !!org,
+  });
+}
+
+export function useChangeOptions(org: string | null, scanId: string, dependencyId: string | null) {
+  return useQuery({
+    queryKey: ["org", org ?? "", "scan", scanId, "options", dependencyId] as const,
+    queryFn: () =>
+      api<ChangeOptions>(`/orgs/${org}/scans/${scanId}/dependencies/${dependencyId}/options`),
+    enabled: !!org && !!dependencyId,
+    retry: false,
+    staleTime: 5 * 60_000,
+  });
+}
+
+export function useSimulations(org: string | null, scanId: string) {
+  return useQuery({
+    queryKey: ["org", org ?? "", "scan", scanId, "simulations"] as const,
+    queryFn: () => api<SimulationBrief[]>(`/orgs/${org}/scans/${scanId}/simulations`),
+    enabled: !!org,
+    refetchInterval: (q) => (q.state.data?.some((s) => isActive(s.status)) ? 3000 : false),
+  });
+}
+
+export function useSimulation(org: string | null, id: string | null) {
+  return useQuery({
+    queryKey: ["org", org ?? "", "simulation", id] as const,
+    queryFn: () => api<Simulation>(`/orgs/${org}/simulations/${id}`),
+    enabled: !!org && !!id,
+    refetchInterval: (q) => (isActive(q.state.data?.status) ? 1500 : false),
+  });
+}
+
+export function useSimulationPatch(org: string | null, id: string) {
+  return useQuery({
+    queryKey: ["org", org ?? "", "simulation", id, "patch"] as const,
+    queryFn: () => api<SimulationPatch>(`/orgs/${org}/simulations/${id}/patch`),
+    enabled: !!org,
+    retry: false,
+  });
+}
+
+export function useRunSimulation(org: string | null, scanId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (changes: SimulationChange[]) =>
+      api<SimulationBrief>(`/orgs/${org}/scans/${scanId}/simulations`, {
+        method: "POST",
+        json: { changes },
+      }),
+    onSuccess: () =>
+      qc.invalidateQueries({ queryKey: ["org", org ?? "", "scan", scanId, "simulations"] }),
   });
 }
 

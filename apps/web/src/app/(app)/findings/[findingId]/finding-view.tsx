@@ -112,7 +112,18 @@ export function FindingView({ findingId }: { findingId: string }) {
 function Remediation({ f }: { f: FindingDetail }) {
   const r = f.remediation;
   return (
-    <Section title="Remediation" description="Suggested by fixed rules from the advisory data. Nothing is changed automatically.">
+    <Section
+      title="Remediation"
+      description="Suggested by fixed rules from the advisory data. Nothing is changed automatically."
+      actions={
+        <Link
+          href={`/scans/${f.scan_id}/what-if?package=${f.dependency_id}`}
+          className="shrink-0 text-xs text-signal hover:underline"
+        >
+          Simulate a fix
+        </Link>
+      }
+    >
       <Panel className="space-y-3 p-4">
         <p className="text-sm font-medium">{r.summary}</p>
         <ol className="list-decimal space-y-1.5 pl-5 text-sm text-muted-foreground">

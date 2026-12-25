@@ -1,0 +1,527 @@
+"""Turns a simulation's manifest changes into a unified diff for a person to review.
+
+Nothing is written to the repository. Every edit is made on the text, so formatting and
+comments survive, and is then checked by parsing the file again: if anything but the
+intended value changed, the edit is dropped and described in words instead. Lockfiles are
+never generated, because only the package manager can do that correctly.
+"""
+
+import difflib
+import json
+import posixpath
+import re
+import tomllib
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from typing import Any
+
+from packaging.requirements import InvalidRequirement, Requirement
+from packaging.utils import canonicalize_name
+
+from supplyguard.deps.golang import parse_go_mod
+from supplyguard.deps.model import LockfileError
+from supplyguard.simulation.engine import updated_spec
+from supplyguard.simulation.registry import valid_name
+
+_NPM_SECTIONS = ("dependencies", "devDependencies", "optionalDependencies", "peerDependencies")
+_SAFE_VERSION = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.+!_-]*$")
+_REQUIREMENTS = re.compile(r"(^|/)[^/]*requirements[^/]*\.(txt|in)$|(^|/)requirements/[^/]+\.txt$")
+
+
+@dataclass
+class Patch:
+    diff: str = ""
+    files: list[str] = field(default_factory=list)
+    commands: list[str] = field(default_factory=list)  # to run afterwards, by a person
+    manual: list[str] = field(default_factory=list)  # changes that could not be written
+
+
+class _CannotEdit(Exception):
+    pass
+
+
+def wanted(path: str) -> bool:
+    name = posixpath.basename(path)
+    return name in ("package.json", "pyproject.toml", "Pipfile", "Cargo.toml", "go.mod") or bool(
+        _REQUIREMENTS.search(path)
+    )
+
+
+# -- package.json ----------------------------------------------------------------------
+
+
+def _json_block(text: str, key: str, start: int = 0, end: int | None = None) -> tuple[int, int]:
+    """Offsets inside the braces of a flat `"key": { … }` object."""
+    m = re.compile(rf'"{re.escape(key)}"\s*:\s*\{{').search(text, start, end or len(text))
+    if m is None:
+        raise _CannotEdit
+    decoder = json.JSONDecoder()
+    _, stop = decoder.raw_decode(text, m.end() - 1)
+    return m.end(), stop - 1
+
+
+def _json_edit(text: str, change: dict[str, Any], tool: str) -> str:
+    before = json.loads(text)
+    expected = json.loads(text)
+    if change["action"] == "override":
+        return _json_override(text, before, change, tool)
+    name, new_name = change["name"], change.get("new_name")
+    sections = [s for s in _NPM_SECTIONS if name in (before.get(s) or {})]
+    if not sections:
+        raise _CannotEdit
+    for section in sections:
+        old = before[section][name]
+        start, stop = _json_block(text, section)
+        entry = re.compile(
+            rf'"{re.escape(name)}"(\s*:\s*){re.escape(json.dumps(old, ensure_ascii=False))}'
+        )
+        m = entry.search(text, start, stop)
+        if m is None:
+            raise _CannotEdit
+        if change["action"] == "remove":
+            a, b = m.span()
+            if tail := re.compile(r"\s*,").match(text, b, stop):
+                b = tail.end()
+                a = len(text[:a].rstrip(" \t"))  # take the whole line
+                if text[a - 1] == "\n" and text[b : b + 1] in ("\n", "\r"):
+                    b += 2 if text[b : b + 2] == "\r\n" else 1
+            elif head := re.search(r",\s*$", text[start:a]):
+                a = start + head.start()
+            text = text[:a] + text[b:]
+            del expected[section][name]
+            continue
+        target = new_name or name
+        spec = updated_spec("npm", None if new_name else old, change["version"])
+        if new_name and target in expected[section]:
+            raise _CannotEdit
+        text = f'{text[: m.start()]}"{target}"{m.group(1)}{json.dumps(spec)}{text[m.end() :]}'
+        expected[section].pop(name)
+        expected[section][target] = spec
+    if json.loads(text) != expected:
+        raise _CannotEdit
+    return text
+
+
+def _json_override(text: str, before: dict[str, Any], change: dict[str, Any], tool: str) -> str:
+    name, version, spec = change["name"], change["version"], change.get("old_spec")
+    declared = any(name in (before.get(s) or {}) for s in _NPM_SECTIONS)
+    if tool == "yarn":
+        if spec:
+            raise _CannotEdit  # Yarn cannot limit a resolution to one requested range
+        path, key, value = ["resolutions"], name, version
+    else:
+        path = ["pnpm", "overrides"] if tool == "pnpm" else ["overrides"]
+        key = f"{name}@{spec}" if spec else name
+        # npm refuses an override that differs from a direct dependency's own range.
+        value = f"${name}" if declared and not spec else version
+    expected = json.loads(text)
+    holder = expected
+    for part in path:
+        holder = holder.setdefault(part, {})
+        if not isinstance(holder, dict):
+            raise _CannotEdit
+    if holder.get(key) == value:
+        return text
+    if key in holder:
+        raise _CannotEdit
+    holder[key] = value
+    # New keys go at the end of an existing object, or of the file.
+    unit = m.group(1) if (m := re.search(r'\n([ \t]+)"', text)) else "  "
+    newline = "\r\n" if "\r\n" in text else "\n"
+    existing = 0
+    current: Any = before
+    start, stop = text.index("{") + 1, text.rstrip().rindex("}")
+    for part in path:
+        if not isinstance(current, dict) or part not in current:
+            break
+        current = current[part]
+        start, stop = _json_block(text, part, start, stop)
+        existing += 1
+    missing = path[existing:]
+    value_text = json.dumps(value)
+    lines = [f"{unit * (existing + 1 + i)}{json.dumps(p)}: {{" for i, p in enumerate(missing)]
+    lines.append(f"{unit * (len(path) + 1)}{json.dumps(key)}: {value_text}")
+    lines += [f"{unit * (existing + 1 + i)}}}" for i in reversed(range(len(missing)))]
+    body = text[start:stop].rstrip()
+    block = newline.join([f"{body}{',' if body else ''}", *lines, unit * existing])
+    text = f"{text[:start]}{block}{text[stop:]}"
+    if json.loads(text) != expected:
+        raise _CannotEdit
+    return text
+
+
+# -- TOML ------------------------------------------------------------------------------
+
+
+def _leaves(value: Any, path: tuple = ()) -> dict[tuple, Any]:
+    if isinstance(value, dict):
+        out: dict[tuple, Any] = {}
+        for k, v in value.items():
+            out |= _leaves(v, (*path, k))
+        return out or {path: {}}
+    if isinstance(value, list):
+        return {(*path, "[]", json.dumps(v, default=str, sort_keys=True)): True for v in value}
+    return {path: value}
+
+
+def _check_toml(before: str, after: str, names: set[str], most: int) -> str:
+    """Only entries of the named packages may differ."""
+    try:
+        old, new = _leaves(tomllib.loads(before)), _leaves(tomllib.loads(after))
+    except tomllib.TOMLDecodeError as exc:
+        raise _CannotEdit from exc
+    changed = [k for k in old.keys() | new.keys() if old.get(k) != new.get(k)]
+    wanted_names = {canonicalize_name(n) for n in names}
+    for path in changed:
+        words = {canonicalize_name(w) for part in path for w in re.findall(r"[\w.-]+", str(part))}
+        if not words & wanted_names:
+            raise _CannotEdit
+    if not changed or len(changed) > most:
+        raise _CannotEdit
+    return after
+
+
+def _toml_table(text: str, change: dict[str, Any]) -> str:
+    """`name = "1.0"`, `name = { version = "1.0" }` or `[dependencies.name]`."""
+    eco, name, new_name = change["ecosystem"], change["name"], change.get("new_name")
+    out, section, count = [], "", 0
+    in_own_table = False
+    for line in text.splitlines(keepends=True):
+        if header := re.match(r"\s*\[+\s*([^\]]+?)\s*\]+", line):
+            section = header.group(1)
+            last = section.rpartition(".")[2].strip("\"'")
+            in_own_table = "dependencies" in section and _same(eco, last, name)
+            if in_own_table and change["action"] != "set":
+                raise _CannotEdit
+        relevant = "dependencies" in section or section in ("packages", "dev-packages")
+        entry = re.match(r"(\s*)([\"']?)([\w.-]+)\2(\s*=\s*)(.*)", line, re.S)
+        if in_own_table and entry and entry.group(3) == "version":
+            line = _version_value(line, change)
+            count += 1
+        elif relevant and not in_own_table and entry and _same(eco, entry.group(3), name):
+            count += 1
+            if change["action"] == "remove":
+                if "{" in line and "}" not in line:
+                    raise _CannotEdit
+                continue
+            if change["action"] == "replace":
+                spec = updated_spec(eco, None, change["version"])
+                end = "\r\n" if line.endswith("\r\n") else "\n"
+                line = f'{entry.group(1)}{new_name}{entry.group(4)}"{spec}"{end}'
+            else:
+                line = _version_value(line, change)
+        out.append(line)
+    if not count:
+        raise _CannotEdit
+    return _check_toml(text, "".join(out), {name, new_name or name}, 6 * count)
+
+
+def _version_value(line: str, change: dict[str, Any]) -> str:
+    m = re.search(r"(version\s*=\s*)([\"'])([^\"']*)\2", line) or re.match(
+        r"([^=]+=\s*)([\"'])([^\"']*)\2", line
+    )
+    if m is None:
+        raise _CannotEdit
+    spec = updated_spec(change["ecosystem"], m.group(3), change["version"])
+    return f"{line[: m.start(3)]}{spec}{line[m.end(3) :]}"
+
+
+def _same(ecosystem: str, a: str, b: str) -> bool:
+    return canonicalize_name(a) == canonicalize_name(b) if ecosystem == "pypi" else a == b
+
+
+def _requirement(text: str, change: dict[str, Any]) -> str | None:
+    """A PEP 508 string after the change, "" if removed, None if it is another package."""
+    try:
+        req = Requirement(text)
+    except InvalidRequirement:
+        return None
+    if canonicalize_name(req.name) != canonicalize_name(change["name"]):
+        return None
+    if req.url:
+        raise _CannotEdit
+    if change["action"] == "remove":
+        return ""
+    if change["action"] == "replace":
+        new = f"{change['new_name']}{updated_spec('pypi', None, change['version'])}"
+    else:
+        extras = f"[{','.join(sorted(req.extras))}]" if req.extras else ""
+        new = f"{req.name}{extras}{updated_spec('pypi', str(req.specifier), change['version'])}"
+    return f"{new};{text.partition(';')[2]}" if req.marker else new
+
+
+def _pyproject_edit(text: str, change: dict[str, Any], tool: str) -> str:
+    if change["action"] == "override":
+        return _pyproject_override(text, change, tool)
+    count = 0
+    out, position = [], 0
+    # PEP 621 and dependency groups: quoted requirement strings in arrays.
+    for m in re.finditer(r"(?<=[\[,\n\s])([\"'])((?:(?!\1)[^\n])+)\1(\s*,)?", text):
+        if re.match(r"\s*=", text[m.end() :]) or re.search(r"=\s*$", text[: m.start()]):
+            continue
+        new = _requirement(m.group(2), change)
+        if new is None:
+            continue
+        count += 1
+        if new and m.group(1) in new:
+            raise _CannotEdit
+        start, end = m.span()
+        if not new:
+            line_start = text.rfind("\n", 0, start) + 1
+            if not text[line_start:start].strip() and text[end : end + 1] == "\n":
+                start, end = line_start, end + 1
+            replacement = ""
+        else:
+            replacement = f"{m.group(1)}{new}{m.group(1)}{m.group(3) or ''}"
+        out += [text[position:start], replacement]
+        position = end
+    if count:
+        after = "".join([*out, text[position:]])
+        names = {change["name"], change.get("new_name") or change["name"]}
+        return _check_toml(text, after, names, 2 * count)
+    return _toml_table(text, change)
+
+
+def _pyproject_override(text: str, change: dict[str, Any], tool: str) -> str:
+    name, version = change["name"], change["version"]
+    doc = tomllib.loads(text)
+    settings = (doc.get("tool") or {}).get(tool) or {}
+    text = text if text.endswith("\n") else f"{text}\n"
+    if tool == "pdm" and not (settings.get("resolution") or {}).get("overrides"):
+        after = f'{text}\n[tool.pdm.resolution.overrides]\n{name} = "{version}"\n'
+    elif tool == "uv" and "override-dependencies" not in settings:
+        line = f'override-dependencies = ["{name}=={version}"]\n'
+        if header := re.search(r"^\[tool\.uv\][^\n]*\n", text, re.M):
+            after = text[: header.end()] + line + text[header.end() :]
+        else:
+            after = f"{text}\n[tool.uv]\n{line}"
+    elif tool == "uv":
+        m = re.search(r"^override-dependencies\s*=\s*\[", text, re.M)
+        if m is None:
+            raise _CannotEdit
+        after = f'{text[: m.end()]}"{name}=={version}", {text[m.end() :]}'
+    else:
+        header = re.search(r"^\[tool\.pdm\.resolution\.overrides\][^\n]*\n", text, re.M)
+        if header is None:
+            raise _CannotEdit
+        after = f'{text[: header.end()]}{name} = "{version}"\n{text[header.end() :]}'
+    return _check_toml(text, after, {name}, 2)
+
+
+# -- Line formats ----------------------------------------------------------------------
+
+
+def _requirements_edit(text: str, change: dict[str, Any]) -> str:
+    out, count = [], 0
+    for line in text.splitlines(keepends=True):
+        body = line.rstrip("\r\n")
+        content, hash_mark, comment = body.partition(" #")
+        new = _requirement(content.strip(), change) if "--hash" not in body else None
+        name = re.match(r"\s*([\w.-]+)", body)
+        if new is None and name and _same("pypi", name.group(1), change["name"]):
+            raise _CannotEdit  # hashes or options that would no longer fit
+        if new is None:
+            out.append(line)
+            continue
+        count += 1
+        if new:
+            tail = f"{content[len(content.rstrip()) :]}{hash_mark}{comment}"
+            out.append(f"{new}{tail}{line[len(body) :]}")
+    if not count:
+        raise _CannotEdit
+    return "".join(out)
+
+
+def _go_edit(text: str, change: dict[str, Any]) -> str:
+    name = change["name"]
+    line = re.compile(
+        rf"^(?P<head>[ \t]*(?:require[ \t]+)?){re.escape(name)}"
+        r"(?P<gap>[ \t]+)(?P<v>v\S+)(?P<tail>[^\n]*)\n?",
+        re.M,
+    )
+    found = [m for m in line.finditer(text) if "=>" not in m.group(0)]
+    if len(found) != 1:
+        raise _CannotEdit
+    m = found[0]
+    if change["action"] == "remove":
+        after = text[: m.start()] + text[m.end() :]
+    else:
+        target = change.get("new_name") or name
+        end = "\n" if m.group(0).endswith("\n") else ""
+        row = f"{m['head']}{target}{m['gap']}{change['version']}{m['tail']}{end}"
+        after = text[: m.start()] + row + text[m.end() :]
+    try:
+        old = {p.name for p in parse_go_mod(text, "go.mod").packages.values()}
+        new = {p.name for p in parse_go_mod(after, "go.mod").packages.values()}
+    except LockfileError as exc:
+        raise _CannotEdit from exc
+    if not old ^ new <= {name, change.get("new_name")}:
+        raise _CannotEdit
+    return after
+
+
+# -- Putting it together ---------------------------------------------------------------
+
+_MANIFESTS = {
+    "npm": "package.json",
+    "pnpm": "package.json",
+    "yarn": "package.json",
+    "poetry": "pyproject.toml",
+    "uv": "pyproject.toml",
+    "pdm": "pyproject.toml",
+    "pipenv": "Pipfile",
+    "cargo": "Cargo.toml",
+    "go": "go.mod",
+}
+_REFRESH = {
+    "npm": "npm install",
+    "pnpm": "pnpm install",
+    "yarn": "yarn install",
+    "poetry": "poetry lock",
+    "uv": "uv lock",
+    "pdm": "pdm lock",
+    "pipenv": "pipenv lock",
+    "go": "go mod tidy",
+    "cargo": "cargo update --workspace",
+}
+_REFRESH_ONE = {
+    "npm": "npm update {name}",
+    "pnpm": "pnpm update {name} --depth Infinity",
+    "yarn": "yarn up -R {name}",
+    "poetry": "poetry update {name}",
+    "uv": "uv lock --upgrade-package {name}=={version}",
+    "pdm": "pdm update {name}",
+    "pipenv": "pipenv upgrade {name}=={version}",
+    "cargo": "cargo update -p {name} --precise {version}",
+    "go": "go get {name}@{version}",
+}
+
+
+def _project_name(path: str, text: str) -> str | None:
+    try:
+        if path.endswith(".json"):
+            data = json.loads(text)
+            return data.get("name") if isinstance(data, dict) else None
+        if path.endswith(".toml"):
+            data = tomllib.loads(text)
+            poetry = (data.get("tool") or {}).get("poetry") or {}
+            own = data.get("project") or data.get("package") or poetry
+            return own.get("name")
+    except (ValueError, AttributeError, RecursionError):
+        return None
+    return None
+
+
+def _manifest_path(change: dict[str, Any], tool: str, files: dict[str, str]) -> str | None:
+    lockfile = change["lockfile"]
+    if tool == "pip":
+        return lockfile
+    manifest = _MANIFESTS.get(tool)
+    if manifest is None:
+        return None
+    directory = posixpath.dirname(lockfile)
+    root = posixpath.join(directory, manifest)
+    if change["action"] in ("override", "refresh"):
+        return root
+    prefix = f"{directory}/" if directory else ""
+    named = [
+        path
+        for path, text in files.items()
+        if posixpath.basename(path) == manifest and _project_name(path, text) == change["project"]
+    ]
+    near = [p for p in named if p.startswith(prefix)]
+    if root in near:
+        return root
+    # A path dependency can live outside the directory of the lockfile that uses it.
+    if len(near or named) == 1:
+        return (near or named)[0]
+    # Projects without a name go by their directory, so the name was not found.
+    unnamed = root in files and not _project_name(root, files[root])
+    return root if unnamed or tool in ("go", "pipenv") else None
+
+
+def _editor(path: str, tool: str) -> Callable[[str, dict[str, Any]], str]:
+    name = posixpath.basename(path)
+    if name == "package.json":
+        return lambda text, change: _json_edit(text, change, tool)
+    if name == "pyproject.toml":
+        return lambda text, change: _pyproject_edit(text, change, tool)
+    if name in ("Cargo.toml", "Pipfile"):
+        return _toml_table
+    return _go_edit if name == "go.mod" else _requirements_edit
+
+
+def _describe(change: dict[str, Any], path: str | None) -> str:
+    where = path or f"the manifest of {change['project']}"
+    name, version = change["name"], change.get("version")
+    return {
+        "remove": f"Remove {name} from {where}",
+        "replace": f"Replace {name} with {change.get('new_name')} {version} in {where}",
+        "override": f"Force {name} to {version}"
+        + (f" where {change['old_spec']} is asked for" if change.get("old_spec") else "")
+        + f" in {where}",
+    }.get(change["action"], f"Set {name} to {version} in {where}")
+
+
+def build(edits: list[dict[str, Any]], files: dict[str, str], tools: dict[str, str]) -> Patch:
+    patch = Patch()
+    edited = dict(files)
+    commands: dict[str, None] = {}
+
+    def command(tool: str, lockfile: str, template: str, change: dict[str, Any]) -> None:
+        directory = posixpath.dirname(lockfile)
+        # Names and paths come from the repository, so only plain ones reach a command.
+        if directory and not re.fullmatch(r"[\w./@-]+", directory):
+            directory = "the project's directory"
+        line = template.format(name=change["name"], version=change.get("version"))
+        commands[f"{line}  # in {directory}" if directory else line] = None
+
+    ordered = sorted(edits, key=lambda e: e["action"] == "override")
+    for change in ordered:
+        tool = tools.get(change["lockfile"], "")
+        target = change.get("new_name") or change["name"]
+        safe = valid_name(change["ecosystem"], target) and (
+            change.get("version") is None or _SAFE_VERSION.match(change["version"])
+        )
+        path = _manifest_path(change, tool, files)
+        if not safe:
+            patch.manual.append(_describe(change, path))
+            continue
+        if change["action"] == "refresh":
+            if tool in _REFRESH_ONE:
+                command(tool, change["lockfile"], _REFRESH_ONE[tool], change)
+            else:
+                patch.manual.append(_describe(change, path))
+            continue
+        try:
+            if path is None or path not in edited:
+                raise _CannotEdit
+            edited[path] = _editor(path, tool)(edited[path], change)
+        except (_CannotEdit, ValueError, KeyError, TypeError, RecursionError):
+            patch.manual.append(_describe(change, path))
+            continue
+        if tool in _REFRESH:
+            command(tool, change["lockfile"], _REFRESH[tool], change)
+
+    chunks = []
+    for path in sorted(files):
+        if edited[path] == files[path]:
+            continue
+        patch.files.append(path)
+        chunks += _diff(path, files[path], edited[path])
+    patch.diff = "".join(chunks)
+    # Whole-lockfile refreshes first, then single packages.
+    patch.commands = sorted(
+        commands, key=lambda c: not any(c.startswith(r) for r in _REFRESH.values())
+    )
+    patch.manual = list(dict.fromkeys(patch.manual))
+    return patch
+
+
+def _diff(path: str, before: str, after: str) -> list[str]:
+    out = []
+    # Split only at \n: other characters Python treats as line ends are not for Git.
+    a, b = (re.findall(r"[^\n]*\n|[^\n]+$", t) for t in (before, after))
+    for line in difflib.unified_diff(a, b, f"a/{path}", f"b/{path}"):
+        out.append(line if line.endswith("\n") else f"{line}\n\\ No newline at end of file\n")
+    return out

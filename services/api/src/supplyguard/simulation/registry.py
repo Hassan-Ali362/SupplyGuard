@@ -1,0 +1,384 @@
+"""Read-only clients for the public package registries.
+
+Only fixed hosts are contacted and only package names and versions are sent. Package
+files are never downloaded: everything here is the registries' own metadata.
+"""
+
+import contextlib
+import json
+import re
+import threading
+import time
+from collections.abc import Iterable
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
+from typing import Any
+from urllib.parse import quote
+
+import httpx
+from packaging.markers import Marker, default_environment
+from packaging.requirements import InvalidRequirement, Requirement
+from packaging.utils import canonicalize_name
+
+from supplyguard.deps.golang import parse_go_mod
+from supplyguard.deps.model import LockfileError
+from supplyguard.simulation import ranges
+
+_MAX_BYTES = 40 * 1024 * 1024
+_NAMES = {
+    "npm": re.compile(r"^(@[a-z0-9~-][a-z0-9._~-]*/)?[A-Za-z0-9~_-][A-Za-z0-9._~-]*$"),
+    "pypi": re.compile(r"^[A-Za-z0-9]([A-Za-z0-9._-]*[A-Za-z0-9])?$"),
+    "cargo": re.compile(r"^[A-Za-z][A-Za-z0-9_-]*$"),
+    "go": re.compile(r"^[A-Za-z0-9][A-Za-z0-9._~/-]*$"),
+}
+_VERSION = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.+!_-]{0,127}$")
+
+
+class RegistryUnavailable(Exception):
+    """The registry could not be reached; nothing can be concluded."""
+
+
+class PackageNotFound(Exception):
+    """The registry answered that there is no such package or version."""
+
+
+@dataclass(frozen=True)
+class Requires:
+    name: str
+    spec: str | None
+    kind: str = "prod"  # prod | optional | peer
+    # Only used with an optional feature or extra, so it may not be installed at all.
+    conditional: bool = False
+
+
+@dataclass
+class Release:
+    name: str
+    version: str
+    requires: list[Requires] = field(default_factory=list)
+    runtime: str | None = None  # e.g. "node >=18"
+    deprecated: str | None = None
+    install_script: bool = False
+
+
+@dataclass
+class Listing:
+    versions: list[str]  # ascending, without withdrawn (yanked) ones
+    latest: str | None
+
+
+def valid_name(ecosystem: str, name: str) -> bool:
+    pattern = _NAMES.get(ecosystem)
+    return bool(pattern and len(name) <= 214 and pattern.match(name) and ".." not in name)
+
+
+def _text(value: Any, limit: int = 300) -> str | None:
+    return value[:limit] if isinstance(value, str) and value else None
+
+
+class Registry:
+    """Caches per instance, so one simulation sees each package once."""
+
+    def __init__(self, transport: httpx.BaseTransport | None = None, budget: int = 600) -> None:
+        self._http = httpx.Client(
+            timeout=20,
+            transport=transport,
+            follow_redirects=False,
+            headers={"User-Agent": "SupplyGuard"},
+        )
+        self._cache: dict[tuple[str, ...], Any] = {}
+        self._lock = threading.Lock()
+        self.budget = budget  # requests left
+
+    def close(self) -> None:
+        self._http.close()
+
+    def __enter__(self) -> "Registry":
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        self.close()
+
+    def _get(self, url: str, accept: str = "application/json") -> bytes:
+        for attempt in range(3):
+            if attempt:
+                time.sleep(0.4 * 2**attempt)
+            with self._lock:
+                if self.budget <= 0:
+                    raise RegistryUnavailable("too many packages to look up")
+                self.budget -= 1
+            try:
+                with self._http.stream("GET", url, headers={"Accept": accept}) as resp:
+                    if resp.status_code in (404, 410, 451):
+                        raise PackageNotFound(url)
+                    if resp.status_code != 200:
+                        continue
+                    chunks, size = [], 0
+                    for chunk in resp.iter_bytes():
+                        size += len(chunk)
+                        if size > _MAX_BYTES:
+                            raise RegistryUnavailable("the registry's answer is too large")
+                        chunks.append(chunk)
+                    return b"".join(chunks)
+            except httpx.HTTPError:
+                continue
+        raise RegistryUnavailable("the package registry did not answer")
+
+    def _json(self, url: str, accept: str = "application/json") -> dict[str, Any]:
+        try:
+            data = json.loads(self._get(url, accept))
+        except ValueError as exc:
+            raise RegistryUnavailable("the registry sent an unreadable answer") from exc
+        if not isinstance(data, dict):
+            raise RegistryUnavailable("the registry sent an unexpected answer")
+        return data
+
+    def _cached(self, key: tuple[str, ...], load) -> Any:  # noqa: ANN001
+        with self._lock:
+            hit = self._cache.get(key)
+        if hit is None:
+            try:
+                hit = load()
+            except PackageNotFound as exc:
+                hit = exc
+            with self._lock:
+                self._cache[key] = hit
+        if isinstance(hit, PackageNotFound):
+            raise hit
+        return hit
+
+    # -- Public interface --------------------------------------------------------------
+
+    def listing(self, ecosystem: str, name: str) -> Listing:
+        if not valid_name(ecosystem, name):
+            raise PackageNotFound(name)
+        load = {
+            "npm": self._npm_listing,
+            "pypi": self._pypi_listing,
+            "cargo": self._cargo_listing,
+            "go": self._go_listing,
+        }[ecosystem]
+        listing: Listing = self._cached(("list", ecosystem, name), lambda: load(name))
+        return listing
+
+    def release(self, ecosystem: str, name: str, version: str) -> Release:
+        if not valid_name(ecosystem, name) or not _VERSION.match(version):
+            raise PackageNotFound(name)
+        load = {
+            "npm": self._npm_release,
+            "pypi": self._pypi_release,
+            "cargo": self._cargo_release,
+            "go": self._go_release,
+        }[ecosystem]
+        release: Release = self._cached(
+            ("release", ecosystem, name, version), lambda: load(name, version)
+        )
+        return release
+
+    def best(self, ecosystem: str, name: str, spec: str | None) -> str | None:
+        """The version a package manager would normally pick for a range."""
+        listing = self.listing(ecosystem, name)
+        if ecosystem == "go":
+            return spec  # Go uses the lowest version that satisfies everyone
+        if spec is None:
+            return listing.latest
+        if listing.latest and ranges.satisfies(ecosystem, listing.latest, spec):
+            return listing.latest
+        fitting = [v for v in listing.versions if ranges.satisfies(ecosystem, v, spec)]
+        stable = [v for v in fitting if not ranges.is_prerelease(ecosystem, v)]
+        return (stable or fitting or [None])[-1]
+
+    def warm(self, ecosystem: str, names: Iterable[str]) -> None:
+        """Fetch several listings at once. Failures surface when they are used."""
+
+        def fetch(name: str) -> None:
+            with contextlib.suppress(RegistryUnavailable, PackageNotFound):
+                self.listing(ecosystem, name)
+
+        wanted = [n for n in set(names) if ("list", ecosystem, n) not in self._cache]
+        if len(wanted) > 1:
+            with ThreadPoolExecutor(max_workers=min(8, len(wanted))) as pool:
+                list(pool.map(fetch, wanted))
+
+    def license(self, ecosystem: str, name: str, version: str) -> str | None:
+        """Best effort: None means unknown."""
+        try:
+            if ecosystem == "npm":
+                doc = self._json(f"{_npm_url(name)}/{quote(version, safe='')}")
+                value = doc.get("license")
+                return _text(value.get("type") if isinstance(value, dict) else value, 256)
+            if ecosystem == "pypi":
+                info = self._pypi(name, version).get("info") or {}
+                if text := _text(info.get("license_expression"), 256):
+                    return text
+                text = _text(info.get("license"), 256)
+                return text if text and len(text) <= 64 and "\n" not in text else None
+        except (RegistryUnavailable, PackageNotFound):
+            return None
+        return None
+
+    # -- npm ---------------------------------------------------------------------------
+
+    def _packument(self, name: str) -> dict[str, Any]:
+        accept = "application/vnd.npm.install-v1+json"
+        return self._cached(("npm", name), lambda: self._json(_npm_url(name), accept))
+
+    def _npm_listing(self, name: str) -> Listing:
+        doc = self._packument(name)
+        versions = doc.get("versions") or {}
+        latest = (doc.get("dist-tags") or {}).get("latest")
+        return Listing(
+            sorted(versions, key=lambda v: ranges.order_key("npm", v)),
+            latest if latest in versions else None,
+        )
+
+    def _npm_release(self, name: str, version: str) -> Release:
+        entry = (self._packument(name).get("versions") or {}).get(version)
+        if not isinstance(entry, dict):
+            raise PackageNotFound(f"{name}@{version}")
+        optional = entry.get("optionalDependencies") or {}
+        peers_meta = entry.get("peerDependenciesMeta") or {}
+        requires = [
+            Requires(n, str(s))
+            for n, s in (entry.get("dependencies") or {}).items()
+            if n not in optional
+        ]
+        requires += [Requires(n, str(s), "optional") for n, s in optional.items()]
+        requires += [
+            Requires(n, str(s), "peer", conditional=bool((peers_meta.get(n) or {}).get("optional")))
+            for n, s in (entry.get("peerDependencies") or {}).items()
+        ]
+        engines = entry.get("engines")
+        node = _text(engines.get("node")) if isinstance(engines, dict) else None
+        return Release(
+            name,
+            version,
+            requires,
+            runtime=f"Node.js {node}" if node else None,
+            deprecated=_text(entry.get("deprecated")),
+            install_script=entry.get("hasInstallScript") is True,
+        )
+
+    # -- PyPI --------------------------------------------------------------------------
+
+    def _pypi(self, name: str, version: str | None = None) -> dict[str, Any]:
+        path = f"{name}/{quote(version, safe='')}" if version else name
+        url = f"https://pypi.org/pypi/{path}/json"
+        return self._cached(("pypi", name, version or ""), lambda: self._json(url))
+
+    def _pypi_listing(self, name: str) -> Listing:
+        doc = self._pypi(canonicalize_name(name))
+        versions = [
+            v
+            for v, files in (doc.get("releases") or {}).items()
+            if files and not all(f.get("yanked") for f in files)
+        ]
+        versions.sort(key=lambda v: ranges.order_key("pypi", v))
+        latest = (doc.get("info") or {}).get("version")
+        return Listing(versions, latest if latest in versions else None)
+
+    def _pypi_release(self, name: str, version: str) -> Release:
+        info = self._pypi(canonicalize_name(name), version).get("info") or {}
+        requires = []
+        for text in info.get("requires_dist") or []:
+            try:
+                req = Requirement(text)
+            except InvalidRequirement:
+                continue
+            conditional = req.marker is not None and "extra" in str(req.marker)
+            if req.marker is not None and not conditional and not _applies(req.marker):
+                continue
+            requires.append(
+                Requires(
+                    canonicalize_name(req.name), str(req.specifier) or "*", conditional=conditional
+                )
+            )
+        python = _text(info.get("requires_python"))
+        return Release(name, version, requires, runtime=f"Python {python}" if python else None)
+
+    # -- crates.io ---------------------------------------------------------------------
+
+    def _crate(self, name: str) -> dict[str, dict[str, Any]]:
+        low = name.lower()
+        prefix = {1: "1", 2: "2", 3: f"3/{low[0]}"}.get(len(low), f"{low[:2]}/{low[2:4]}")
+
+        def load() -> dict[str, dict[str, Any]]:
+            out = {}
+            for line in self._get(f"https://index.crates.io/{prefix}/{low}", "*/*").splitlines():
+                try:
+                    entry = json.loads(line)
+                except ValueError as exc:
+                    raise RegistryUnavailable("the registry sent an unreadable answer") from exc
+                out[str(entry.get("vers"))] = entry
+            return out
+
+        return self._cached(("cargo", name), load)
+
+    def _cargo_listing(self, name: str) -> Listing:
+        versions = [v for v, e in self._crate(name).items() if not e.get("yanked")]
+        versions.sort(key=lambda v: ranges.order_key("cargo", v))
+        stable = [v for v in versions if not ranges.is_prerelease("cargo", v)]
+        return Listing(versions, (stable or versions or [None])[-1])
+
+    def _cargo_release(self, name: str, version: str) -> Release:
+        entry = self._crate(name).get(version)
+        if entry is None:
+            raise PackageNotFound(f"{name}@{version}")
+        requires = [
+            Requires(
+                d.get("package") or d["name"], d.get("req"), conditional=bool(d.get("optional"))
+            )
+            for d in entry.get("deps") or []
+            if d.get("kind") in (None, "normal", "build")
+        ]
+        rust = _text(entry.get("rust_version"))
+        return Release(name, version, requires, runtime=f"Rust {rust} or later" if rust else None)
+
+    # -- Go module proxy ---------------------------------------------------------------
+
+    def _go_url(self, name: str) -> str:
+        escaped = re.sub(r"[A-Z]", lambda m: f"!{m.group().lower()}", name)
+        return f"https://proxy.golang.org/{quote(escaped, safe='/!')}"
+
+    def _go_listing(self, name: str) -> Listing:
+        versions = (
+            self._get(f"{self._go_url(name)}/@v/list", "*/*").decode("utf-8", "replace").split()
+        )
+        versions.sort(key=lambda v: ranges.order_key("go", v))
+        stable = [v for v in versions if not ranges.is_prerelease("go", v)]
+        return Listing(versions, (stable or versions or [None])[-1])
+
+    def _go_release(self, name: str, version: str) -> Release:
+        text = self._get(f"{self._go_url(name)}/@v/{quote(version, safe='+')}.mod", "*/*")
+        try:
+            graph = parse_go_mod(text.decode("utf-8", "replace"), f"{name}@{version}")
+        except LockfileError as exc:
+            raise RegistryUnavailable("the module's go.mod could not be read") from exc
+        requires = [
+            Requires(graph.packages[e.child].name, graph.packages[e.child].version)
+            for e in graph.edges
+            if not graph.packages[e.child].local
+        ]
+        return Release(name, version, requires)
+
+
+def _npm_url(name: str) -> str:
+    return f"https://registry.npmjs.org/{quote(name, safe='@')}"
+
+
+def _applies(marker: Marker) -> bool:
+    """Assumes Linux and a current CPython; the simulation says so."""
+    environment = default_environment()
+    environment.update(
+        {
+            "sys_platform": "linux",
+            "platform_system": "Linux",
+            "os_name": "posix",
+            "python_version": "3.13",
+            "python_full_version": "3.13.0",
+        }
+    )
+    try:
+        return marker.evaluate(environment)
+    except Exception:  # noqa: BLE001 - an odd marker must not break the simulation
+        return True
