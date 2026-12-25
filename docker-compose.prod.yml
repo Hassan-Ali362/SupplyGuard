@@ -1,0 +1,73 @@
+# One server with HTTPS. See docs/deployment.md.
+#
+#   docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
+
+x-logging: &logging
+  logging:
+    driver: json-file
+    options: { max-size: "10m", max-file: "5" }
+
+x-production: &production
+  SG_ENVIRONMENT: production
+  SG_SESSION_COOKIE_SECURE: "true"
+  SG_ALLOWED_ORIGINS: '["${PUBLIC_URL:?set PUBLIC_URL in .env, for example https://supplyguard.example.com}"]'
+  SG_ALLOW_REGISTRATION: ${SG_ALLOW_REGISTRATION:-false}
+
+services:
+  postgres:
+    <<: *logging
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+
+  redis:
+    <<: *logging
+
+  migrate:
+    image: supplyguard-backend:prod
+    environment: *production
+
+  api:
+    <<: *logging
+    image: supplyguard-backend:prod
+    build:
+      args:
+        INSTALL_DEV: "false"
+    environment:
+      <<: *production
+      # nginx sets the client address and nothing else can reach the web container.
+      SG_TRUST_PROXY_HEADERS: "true"
+    mem_limit: 1g
+    pids_limit: 256
+
+  worker:
+    <<: *logging
+    image: supplyguard-backend:prod
+    environment: *production
+
+  scanner:
+    <<: *logging
+
+  web:
+    <<: *logging
+    environment:
+      TRUST_REAL_IP: "true"
+    ports: !reset []
+    mem_limit: 512m
+    pids_limit: 256
+
+  nginx:
+    <<: *logging
+    image: nginx:stable-alpine
+    restart: unless-stopped
+    ports: ["${HTTP_PORT:-80}:80", "${HTTPS_PORT:-443}:443"]
+    volumes:
+      - ./infra/nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ${TLS_CERT_DIR:?set TLS_CERT_DIR in .env to a folder with fullchain.pem and privkey.pem}:/etc/nginx/certs:ro
+    depends_on: [web]
+    read_only: true
+    tmpfs: ["/run", "/var/cache/nginx", "/tmp"]
+    cap_drop: [ALL]
+    cap_add: [CHOWN, NET_BIND_SERVICE, SETGID, SETUID]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 128m
+    pids_limit: 64

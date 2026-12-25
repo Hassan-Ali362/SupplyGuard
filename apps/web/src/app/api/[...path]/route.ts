@@ -10,6 +10,9 @@
 import type { NextRequest } from "next/server";
 
 const API_INTERNAL_URL = process.env.API_INTERNAL_URL ?? "http://localhost:8000";
+// Set only when this server is reachable solely through a proxy that overwrites X-Real-IP
+// (infra/nginx/nginx.conf does); otherwise clients could choose their own address.
+const TRUST_REAL_IP = process.env.TRUST_REAL_IP === "true";
 
 // Hop-by-hop headers (RFC 9110 §7.6.1) and ones the fetch layer manages itself.
 const STRIP_REQUEST = new Set([
@@ -47,10 +50,10 @@ async function proxy(request: NextRequest, ctx: RouteContext<"/api/[...path]">) 
   request.headers.forEach((value, key) => {
     if (!STRIP_REQUEST.has(key)) headers.set(key, value);
   });
-  // X-Forwarded-For is deliberately not forwarded: Next.js passes the client's own value
-  // through unchanged and route handlers cannot see the socket address, so any value we
-  // sent would be spoofable. Put a reverse proxy that sets the real client address in
-  // front of this server before relying on per-IP limits.
+  // The client's own X-Forwarded-For is never forwarded: Next.js passes it through unchanged
+  // and route handlers cannot see the socket address, so it could be made up.
+  const realIp = TRUST_REAL_IP ? request.headers.get("x-real-ip") : null;
+  if (realIp) headers.set("x-forwarded-for", realIp);
 
   const hasBody = request.method !== "GET" && request.method !== "HEAD";
   let upstream: Response;

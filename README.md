@@ -4,7 +4,7 @@ A software supply chain security analyzer. It ingests a repository (ZIP upload o
 GitHub URL), takes an immutable snapshot of it, and analyses what the software is built
 from and what that exposes it to.
 
-> **Status: phases 0–8.** Ingestion, scan orchestration, authentication and tenant
+> **Status: all planned phases (0–9) done.** Ingestion, scan orchestration, authentication and tenant
 > isolation, and **npm-family, Python, Go and Rust dependency analysis against OSV.dev** work end to end.
 > Other ecosystems are detected but not yet analysed, and the UI says so. No finding is
 > ever shown that a real advisory source did not produce. See [Roadmap](#roadmap).
@@ -17,7 +17,7 @@ from and what that exposes it to.
 | ZIP upload | Streamed with size caps, validated before any scan runs, then extracted defensively (path traversal, symlinks, ZIP bombs, duplicates, encryption). Up to 200 MB. |
 | Public GitHub import | `https://github.com/owner/repo[/tree/<ref>]`, pinned to an exact commit. Fixed-host allowlist, no user-supplied URL is ever fetched. |
 | Scan jobs | Celery worker; real stage events (fetch → extract → detect → secrets → code → containers → sbom → dependencies → vulnerabilities → packages → score) drive the progress UI. Atomic claim, worker-loss detection, re-queue on worker start. |
-| npm dependency graph | `package-lock.json` / `npm-shrinkwrap.json` v1–v3 (Node-style nested resolution, workspaces, aliases), `pnpm-lock.yaml` v6 and v9 (workspaces, peer variants), `yarn.lock` Yarn Classic v1 (workspaces). Direct vs transitive, dev-only, depth, every path to each package (capped). Yarn Berry and `bun.lock` are reported as not yet supported. A `package.json` without a lockfile is reported, not guessed. |
+| npm dependency graph | `package-lock.json` / `npm-shrinkwrap.json` v1–v3 (Node-style nested resolution, workspaces, aliases), `pnpm-lock.yaml` v6 and v9 (workspaces, peer variants; the part newer pnpm versions write about pnpm itself is skipped), `yarn.lock` Yarn Classic v1 (workspaces). Direct vs transitive, dev-only, depth, every path to each package (capped). Yarn Berry and `bun.lock` are reported as not yet supported. A `package.json` without a lockfile is reported, not guessed. |
 | Python dependency graph | `poetry.lock`, `uv.lock` (version 1), `pdm.lock`, `Pipfile.lock` and pinned `requirements*.txt` (with `-r`/`-c` includes), using PEP 440 version ordering. Requirements without an exact version are listed as not checked, never guessed, and make the score a lower bound. `Pipfile.lock` and requirements files do not record what pulls a package in, so its parent is shown as unknown. Whether a requirements file is dev-only is inferred from its name. |
 | Go and Rust dependencies | `go.mod` (complete from Go 1.17; older files list only part of the tree, and the scan says so) and `Cargo.lock` with workspaces, dev-only status read from `Cargo.toml`. `go.mod` does not record what pulls an indirect module in or which modules only tests use, and the Go standard library is not checked. `Cargo.lock` covers all platforms and features, so it can list crates a build does not use. RustSec notices such as "unmaintained" are listed separately and not scored. |
 | Container files | Dockerfiles and Compose files are checked for base images without support or without a fixed version, secrets in build variables, root users, privileged services, a mounted Docker socket and more. Base images are judged by name (end-of-life dates from endoflife.date, bundled with a retrieval date), not downloaded. Not part of the risk score. |
@@ -54,6 +54,8 @@ docker compose up -d --build  # postgres, redis, migrate, api, worker, scanner, 
 Open <http://localhost:3000> and create an account. Only the web app is published (on
 `127.0.0.1`); the API, database and Redis are reachable only inside the Compose network.
 The API's OpenAPI docs are at <http://localhost:3000/api/docs>.
+
+To run it on a server for others, over HTTPS, see [docs/deployment.md](docs/deployment.md).
 
 > On a memory-constrained machine, build images one at a time
 > (`docker compose build api && docker compose build web`) before `up`.
@@ -96,8 +98,9 @@ services/api/        FastAPI, SQLAlchemy 2.1, Alembic, Celery — one image, thr
   migrations/        Alembic
   tests/             pytest: unit + integration (real Postgres/Redis)
 services/scanner/    isolated tool runner (Gitleaks, Syft, Semgrep), rules and self-test
-infra/               Postgres init (test database)
-docs/                architecture and security notes
+cli/                 upload script for CI jobs
+infra/               Postgres init, nginx, backup script
+docs/                architecture, security, risk score, package trust, deployment
 ```
 
 ## Roadmap
@@ -115,9 +118,12 @@ docs/                architecture and security notes
 | 6 | Malicious-package intelligence | ✅ |
 | 7 | AI Security Analyst (provider-independent; Groq adapter first), Markdown report | ✅ |
 | 8 | Policies, monitoring, webhooks, posture timeline, container scanning | ✅ |
-| 9 | Hardening, performance, deployment | next |
+| 9 | Hardening, performance, deployment | ✅ |
 
 An ecosystem is listed as *analysed* only once its parser and vulnerability integration
 pass fixture tests (`services/api/src/supplyguard/ecosystems.py`).
+
+Not included: private GitHub repositories, pull requests opened by SupplyGuard, email, and other
+ecosystems than those above (Maven, NuGet, Composer and Bundler are detected only).
 
 See [docs/architecture.md](docs/architecture.md) and [docs/security.md](docs/security.md).

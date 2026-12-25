@@ -273,20 +273,18 @@ def scan_dependencies(
     offset: int = Query(0, ge=0),
 ) -> DependencyPage:
     scan = _scan_or_404(db, membership.organization_id, scan_id)
-    stats = (
-        select(
-            Finding.dependency_id.label("dep_id"),
-            func.count().label("n"),
-            func.min(_severity_rank).label("rank"),
+    # Sorted here, not in SQL: right after a scan the database has no statistics for the new
+    # rows and picks a plan that takes seconds on a large scan.
+    stats = {
+        dep_id: (n, rank)
+        for dep_id, n, rank in db.execute(
+            select(Finding.dependency_id, func.count(), func.min(_severity_rank))
+            .where(Finding.scan_id == scan.id)
+            .group_by(Finding.dependency_id)
         )
-        .where(Finding.scan_id == scan.id)
-        .group_by(Finding.dependency_id)
-        .subquery()
-    )
-    query = (
-        select(Dependency, stats.c.n, stats.c.rank)
-        .outerjoin(stats, stats.c.dep_id == Dependency.id)
-        .where(Dependency.scan_id == scan.id, Dependency.is_root.is_(False))
+    }
+    query = select(Dependency.id, Dependency.is_local, Dependency.name, Dependency.version).where(
+        Dependency.scan_id == scan.id, Dependency.is_root.is_(False)
     )
     if q:
         query = query.where(func.lower(Dependency.name).like(_like(q), escape="\\"))
@@ -294,18 +292,13 @@ def scan_dependencies(
         query = query.where(Dependency.is_direct.is_(direct))
     if dev_only is not None:
         query = query.where(Dependency.dev_only.is_(dev_only))
+    found = db.execute(query).all()
     if vulnerable is not None:
-        query = query.where(stats.c.n.isnot(None) if vulnerable else stats.c.n.is_(None))
-    rows = db.execute(
-        query.order_by(
-            func.coalesce(stats.c.rank, 99),
-            Dependency.is_local,
-            Dependency.name,
-            Dependency.version,
-        )
-        .limit(limit)
-        .offset(offset)
-    ).all()
+        found = [row for row in found if (row.id in stats) is vulnerable]
+    found.sort(key=lambda r: (stats.get(r.id, (0, 99))[1], r.is_local, r.name, r.version))
+    page = [row.id for row in found[offset : offset + limit]]
+    loaded = {d.id: d for d in db.scalars(select(Dependency).where(Dependency.id.in_(page)))}
+    rows = [(loaded[i], *stats.get(i, (0, None))) for i in page if i in loaded]
     return DependencyPage(
         items=[
             DependencyOut(
@@ -328,7 +321,7 @@ def scan_dependencies(
             )
             for d, n, rank in rows
         ],
-        total=_count(db, query),
+        total=len(found),
     )
 
 

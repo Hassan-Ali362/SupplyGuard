@@ -1,7 +1,7 @@
 from functools import lru_cache
 from pathlib import Path
 
-from pydantic import Field, SecretStr
+from pydantic import Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -10,7 +10,7 @@ class Settings(BaseSettings):
 
     model_config = SettingsConfigDict(env_prefix="SG_", env_file=".env", extra="ignore")
 
-    environment: str = "development"
+    environment: str = "development"  # "production" refuses unsafe settings, see below
     log_level: str = "INFO"
 
     database_url: str = "postgresql+psycopg://supplyguard:supplyguard@localhost:5432/supplyguard"
@@ -25,6 +25,9 @@ class Settings(BaseSettings):
     # Only enable when the API is reachable exclusively through a proxy we control
     # (the Next.js server), so X-Forwarded-For cannot be spoofed by clients.
     trust_proxy_headers: bool = False
+
+    # Whether anybody who can open the site may create an account.
+    allow_registration: bool = True
 
     storage_root: Path = Path("/data/storage")
     workspace_root: Path = Path("/data/workspaces")
@@ -73,6 +76,23 @@ class Settings(BaseSettings):
     rate_analyst: tuple[int, int] = (40, 3600)
     rate_simulation: tuple[int, int] = (60, 3600)
     rate_registry_lookup: tuple[int, int] = (300, 3600)
+
+    @model_validator(mode="after")
+    def _safe_in_production(self) -> "Settings":
+        if self.environment != "production":
+            return self
+        problems = []
+        if not self.session_cookie_secure:
+            problems.append("SG_SESSION_COOKIE_SECURE must be true (serve the site over HTTPS)")
+        if "supplyguard:supplyguard@" in self.database_url:
+            problems.append("POSTGRES_PASSWORD must not be the default")
+        if not self.allowed_origins or not all(
+            o.startswith("https://") for o in self.allowed_origins
+        ):
+            problems.append("SG_ALLOWED_ORIGINS must list the https:// address of the site")
+        if problems:
+            raise ValueError("unsafe production settings: " + "; ".join(problems))
+        return self
 
 
 @lru_cache

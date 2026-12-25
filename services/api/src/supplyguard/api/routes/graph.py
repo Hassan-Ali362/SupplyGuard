@@ -99,9 +99,9 @@ def attack_graph(
     targets = [d for d in stats if d in deps and (include_dev or not deps[d].dev_only)]
     targets.sort(key=lambda d: (_worst_key(stats[d]["worst"]), deps[d].name, deps[d].version))
 
-    def ancestors(start: uuid.UUID) -> set[uuid.UUID]:
-        seen = {start}
-        queue = deque([start])
+    def ancestors(starts: list[uuid.UUID]) -> set[uuid.UUID]:
+        seen = set(starts)
+        queue = deque(starts)
         while queue:
             for parent, _kind in parents.get(queue.popleft(), ()):
                 if parent not in seen:
@@ -123,9 +123,7 @@ def attack_graph(
             path.add(node)
         return path
 
-    keep: set[uuid.UUID] = set()
-    for target in targets:
-        keep |= ancestors(target)
+    keep = ancestors(targets)
     truncated = len(keep) > max_nodes
     shown = len(targets)
     if truncated:

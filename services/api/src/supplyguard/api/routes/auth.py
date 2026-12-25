@@ -47,6 +47,8 @@ def _slug(base: str) -> str:
 
 @router.post("/register", response_model=MeOut, status_code=201)
 def register(body: RegisterIn, request: Request, response: Response, db: DB) -> MeOut:
+    if not get_settings().allow_registration:
+        raise AppError(403, "registration_closed", "New accounts are not open on this server")
     ratelimit.hit("register", client_ip(request) or "unknown", get_settings().rate_register)
     email = body.email.lower()
     if db.scalar(select(func.count()).select_from(User).where(User.email == email)):

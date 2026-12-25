@@ -49,12 +49,13 @@ async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
 def create_app() -> FastAPI:
     settings = get_settings()
     configure_logging(settings.log_level)
+    production = settings.environment == "production"
 
     app = FastAPI(
         title="SupplyGuard API",
         version="0.1.0",
-        docs_url="/api/docs",
-        openapi_url="/api/openapi.json",
+        docs_url=None if production else "/api/docs",
+        openapi_url=None if production else "/api/openapi.json",
         redoc_url=None,
         lifespan=_lifespan,
     )
@@ -80,6 +81,7 @@ def create_app() -> FastAPI:
         default_limit=1024 * 1024,
         upload_limit=settings.max_upload_bytes + 1024 * 1024,
         image_limit=settings.max_image_bytes + 1024 * 1024,
+        cookie_name=settings.session_cookie_name,
     )
     app.add_middleware(
         OriginCheckMiddleware,

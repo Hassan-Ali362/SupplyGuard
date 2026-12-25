@@ -35,11 +35,22 @@ def _strip_peers(version: str) -> str:
     return version.split("(", 1)[0]
 
 
+def _is_tooling(document: Any) -> bool:
+    importers = document.get("importers") if isinstance(document, dict) else None
+    root = importers.get(".") if isinstance(importers, dict) else None
+    return isinstance(root, dict) and "packageManagerDependencies" in root
+
+
 def parse_pnpm_lock(text: str, path: str) -> LockGraph:
     try:
-        data = yaml.load(text, Loader=_Loader)  # noqa: S506 - SafeLoader variant
+        documents = list(yaml.load_all(text, Loader=_Loader))  # SafeLoader variant
     except yaml.YAMLError as exc:
         raise LockfileError(f"{path} is not valid YAML") from exc
+    if len(documents) > 1:
+        # Newer pnpm puts a document about itself (its own version, config dependencies) in
+        # front of the project's. Those are tools for the developer, not project packages.
+        documents = [d for d in documents if not _is_tooling(d)]
+    data = documents[0] if len(documents) == 1 else None
     if not isinstance(data, dict):
         raise LockfileError(f"{path} is not a pnpm lockfile")
 

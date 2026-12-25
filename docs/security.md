@@ -135,6 +135,10 @@ packages that come from a private index.
 * Rate limits (Redis): login per IP and per email, registration per IP, scan creation per user.
 * Audit log: registration, login success/failure, repository create/delete, scan create.
 * Validation errors never echo submitted values.
+* Request bodies are read before the caller is identified, so requests without a session cookie or
+  token are cut off at 1 MB, also on the upload routes.
+* With `SG_ENVIRONMENT=production` the services refuse to start with the default database
+  password, insecure cookies or an address without HTTPS.
 
 ## HTTP hardening
 
@@ -147,9 +151,9 @@ request ID. Web: CSP (`default-src 'self'`, `frame-ancestors 'none'`, `object-sr
 
 | Limitation | Impact | Plan |
 |---|---|---|
-| CSP allows `'unsafe-inline'` scripts | Weaker XSS defence-in-depth | Nonce-based CSP via `proxy.ts` |
-| No trustworthy client IP behind the Next.js proxy | Per-IP rate limits apply to all clients as one bucket (per-email login limits still work) | Put a reverse proxy that sets the client address in front for any non-local deployment |
+| CSP allows `'unsafe-inline'` scripts | Weaker XSS defence-in-depth | A nonce per request would mean giving up the prerendered pages |
+| Without the production setup there is no trustworthy client IP | Per-IP rate limits apply to all clients as one bucket (per-email login limits still work) | `docker-compose.prod.yml` puts nginx in front, which sets it |
 | Docker is the only isolation boundary for ingestion | Adequate for parsing; not for executing code (which never happens) | Third-party tools already run in a separate network-less container; gVisor/microVM if dynamic analysis is ever added |
-| No email verification or password reset | Local deployment only | Before any hosted deployment |
+| No email verification, no password reset by the user | The person running the server creates accounts and resets passwords (`supplyguard.admin`); registration is closed in the production setup | Email delivery |
 | Private GitHub repositories unsupported | — | GitHub App integration |
 | Workspaces volume is shared by concurrent scans | Per-scan directories, deleted after each scan | The scanner sees all current workspaces, read-only |

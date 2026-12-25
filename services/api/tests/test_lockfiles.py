@@ -306,6 +306,26 @@ packages:
 """
 
 
+def test_pnpm_document_about_itself_is_skipped() -> None:
+    tooling = """---
+lockfileVersion: '9.0'
+importers:
+  .:
+    configDependencies: {}
+    packageManagerDependencies:
+      pnpm: {specifier: 12.4.1, version: 12.4.1}
+packages:
+  pnpm@12.4.1: {resolution: {integrity: sha512-x}}
+snapshots:
+  pnpm@12.4.1: {}
+---
+"""
+    both = parse_pnpm_lock(tooling + PNPM_V9, "pnpm-lock.yaml")
+    assert both.packages.keys() == parse_pnpm_lock(PNPM_V9, "pnpm-lock.yaml").packages.keys()
+    with pytest.raises(LockfileError):
+        parse_pnpm_lock(f"{PNPM_V9}\n---\n{PNPM_V9}", "pnpm-lock.yaml")
+
+
 def test_pnpm_v6_single_project() -> None:
     sg = merge([parse_pnpm_lock(PNPM_V6, "web/pnpm-lock.yaml")])
     assert _children(sg, "express", "4.17.1") == {"debug@2.6.9"}
