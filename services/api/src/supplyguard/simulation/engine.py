@@ -1231,6 +1231,8 @@ class Engine:
             wanted = [r for r in release.requires if not r.conditional or r.name in had]
             if node.ecosystem in ("go", "swift"):
                 wanted = self._needed(node, wanted, old)
+            if node.ecosystem == "go" and old is not None:
+                self._note_unneeded(node, old, {r.name for r in release.requires})
             self.registry.warm(node.ecosystem, [r.name for r in wanted if _plain(r.spec)])
             if release.contains:
                 self._note(
@@ -1259,6 +1261,27 @@ class Engine:
                                 a in self.graph.nodes and b in self.graph.nodes
                             ),
                         )
+
+    def _note_unneeded(self, node: Node, old: Node, needs: set[str]) -> None:
+        """go.mod does not record who needs a module, so none can be dropped for certain."""
+        before = self._release(old)
+        gone = {r.name for r in before.requires} - needs if before else set()
+        left = sorted(
+            n.name
+            for n in self.graph.nodes.values()
+            if n.ecosystem == "go"
+            and n.name in gone
+            and n.sources & node.sources
+            and all(
+                self.graph.edges[(p, n.ident)][0] in INDIRECT_KINDS for p in self._parents(n.ident)
+            )
+        )
+        if left:
+            self._note(
+                f"{node.label} no longer asks for {', '.join(left)}. They are kept here, because "
+                "go.mod does not record what else needs them; go mod tidy removes those that "
+                "nothing needs"
+            )
 
     def _needed(self, node: Node, wanted: list[Requires], old: Node | None) -> list[Requires]:
         """go.mod and Package.swift also list what only tests use. One that the old version

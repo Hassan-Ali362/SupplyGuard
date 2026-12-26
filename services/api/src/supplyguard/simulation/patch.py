@@ -22,6 +22,7 @@ from packaging.utils import canonicalize_name
 from supplyguard.deps.golang import parse_go_mod
 from supplyguard.deps.model import LockfileError
 from supplyguard.deps.nuget import PROJECT_FILES, SHARED
+from supplyguard.simulation import ranges
 from supplyguard.simulation.declared import beside, edit, uses_flutter
 from supplyguard.simulation.engine import updated_spec
 from supplyguard.simulation.gradlefiles import build_file, edit_gradle, reads
@@ -47,7 +48,7 @@ class Patch:
 
 
 class _CannotEdit(Exception):
-    pass
+    """The text, if any, is said instead of the usual description."""
 
 
 def wanted(path: str) -> bool:
@@ -59,6 +60,7 @@ def wanted(path: str) -> bool:
         or name == _PNPM_SETTINGS
         or name == "yarn.lock"  # says which Yarn it belongs to
         or name == "Gemfile.lock"  # and this one, which gems a command may name
+        or name == "Cargo.lock"  # and whether it still fits the manifests
         or reads(path)
         or name.lower().endswith((*PROJECT_FILES, *_SOLUTIONS))
         or bool(_REQUIREMENTS.search(path))
@@ -278,6 +280,55 @@ def _toml_table(text: str, change: dict[str, Any]) -> str:
     if not count:
         raise _CannotEdit
     return _check_toml(text, "".join(out), {name, new_name or name}, 6 * count)
+
+
+def _crate_line(version: str) -> str:
+    """The part of a version that Cargo installs only once, so it names one copy exactly."""
+    major, minor, patch = [*version.partition("+")[0].split("."), "0", "0"][:3]
+    if "-" in version:
+        return version  # a shorter form never means a prerelease
+    return major if major != "0" else f"0.{minor}" if minor != "0" else f"0.0.{patch}"
+
+
+def _cargo_edit(text: str, change: dict[str, Any], path: str, files: dict[str, str]) -> str:
+    """`files` has the originals; `text` may hold earlier changes."""
+    name = change["name"]
+    try:
+        data = tomllib.loads(files[path])
+        crates = tomllib.loads(files.get(change["lockfile"], "")).get("package", [])
+    except tomllib.TOMLDecodeError as exc:
+        raise _CannotEdit from exc
+    locked = [c["version"] for c in crates if c["name"] == name]
+    if change["action"] in ("remove", "replace"):
+        uses = re.compile(rf"(dep:)?{re.escape(name)}(\??/.*)?")
+        named = [
+            feature
+            for feature, parts in (data.get("features") or {}).items()
+            if any(uses.fullmatch(p) for p in parts)
+        ]
+        if named:
+            raise _CannotEdit(
+                f"{_describe(change, path)}. Its features {', '.join(named)} name {name} too; "
+                "Cargo refuses the file until they are changed"
+            )
+    asked = [
+        spec
+        for where, spec in _leaves(data).items()
+        if (where[-1] == name and where[-2:-1] and str(where[-2]).endswith("dependencies"))
+        or (where[-2:] == (name, "version") and str(where[-3]).endswith("dependencies"))
+    ]
+    if (
+        change["action"] == "set"
+        and asked
+        and locked
+        and not any(ranges.cargo(v, str(s)) is not False for v in locked for s in asked)
+    ):
+        # Writing the version there could even lower what the project asks for.
+        raise _CannotEdit(
+            f"{change['lockfile']} is out of date: {path} asks for {name} {asked[0]}, but "
+            f"{', '.join(locked)} is locked. Run cargo update --workspace there and scan again"
+        )
+    return _toml_table(text, change)
 
 
 def _version_value(line: str, change: dict[str, Any]) -> str:
@@ -515,7 +566,7 @@ _REFRESH_ONE = {
     "uv": "uv lock --upgrade-package {name}=={version}",
     "pdm": "pdm update {name}",
     "pipenv": "pipenv upgrade {name}=={version}",
-    "cargo": "cargo update -p {name} --precise {version}",
+    "cargo": "cargo update -p {name}@{line} --precise {version}",
     "go": "go get {name}@{version}",
     "composer": "composer update {name}:{version}",
     "bundler": "bundle update {name} --conservative",
@@ -587,7 +638,7 @@ def _editor(path: str, tool: str) -> Callable[[str, dict[str, Any]], str]:
         return _gem_edit
     if name == "pyproject.toml":
         return lambda text, change: _pyproject_edit(text, change, tool)
-    if name in ("Cargo.toml", "Pipfile"):
+    if name == "Pipfile":
         return _toml_table
     if name == "pom.xml":
         return edit_pom
@@ -664,7 +715,10 @@ def build(
             locked = change["action"] not in ("remove", "replace")
             bundler.setdefault(lockfile, {}).update({change["name"]: None} if locked else {})
             return
-        commands[_there(template.format(name=name, version=change.get("version")), lockfile)] = None
+        version = change.get("version")
+        line = _crate_line(version) if tool == "cargo" and version else ""
+        written = template.format(name=name, version=version, line=line)
+        commands[_there(written, lockfile)] = None
 
     # npm keeps an old copy if it gets an override for one range next to one for every range.
     everywhere = {
@@ -734,11 +788,26 @@ def build(
                 edited |= edit_project(edited, path, change)
             elif tool == "gradle":
                 edited |= edit_gradle(edited, change)
+            elif tool == "cargo":
+                edited[path] = _cargo_edit(edited[path], change, path, files)
             else:
                 edited[path] = _editor(path, tool)(edited[path], change)
-        except (_CannotEdit, ValueError, KeyError, TypeError, RecursionError, yaml.YAMLError):
-            patch.manual.append(_describe(change, path))
+        except (
+            _CannotEdit,
+            ValueError,
+            KeyError,
+            TypeError,
+            RecursionError,
+            yaml.YAMLError,
+        ) as exc:
+            said = str(exc) if isinstance(exc, _CannotEdit) else ""
+            patch.manual.append(said or _describe(change, path))
             continue
+        if tool == "go" and change["action"] in ("remove", "replace"):
+            patch.manual.append(
+                f"Remove the imports of {change['name']} from the code before running go mod tidy, "
+                "which otherwise adds it again in its newest version"
+            )
         if tool in _REFRESH:
             where = change["lockfile"]
             if tool == "maven":  # one build at the top covers the modules below it
@@ -755,6 +824,10 @@ def build(
                 above = [t for t in tops if not t or where.startswith(f"{t}/")]
                 where = posixpath.join(min(above, key=len), "x") if above else where
             command(tool, where, template, change)
+            if tool == "cargo" and change["action"] != "remove":
+                # The manifest only sets a minimum, so Cargo would take the newest that fits.
+                pinned = change | {"name": target, "new_name": None}
+                command(tool, where, _REFRESH_ONE[tool], pinned)
 
     for lockfile, names in classic.items():
         patch.manual.append(

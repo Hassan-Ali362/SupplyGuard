@@ -187,6 +187,15 @@ The commands that go with it follow what the package managers were found to do:
   changes one package, and adds it to the `Pipfile`.
 * Bundler also gets one command. It names every gem that moves, because `--conservative` keeps the
   others, such as `actionpack` when only `rails` is named, and then finds no solution.
+* Cargo reads the version in `Cargo.toml` as a minimum and installs the newest that fits, so
+  `cargo update --workspace` is followed by `cargo update -p name@1 --precise <version>`. The part
+  after `@` is needed because Cargo refuses a bare name when two versions of a crate are installed.
+  A crate that a feature names is not taken out by the patch: Cargo would refuse the file. If
+  `Cargo.lock` does not fit the manifest any more, the patch says so, as the version it works out
+  from the old lock could lower what the project asks for.
+* `go mod tidy` adds a removed module again, in its newest version, while the code still imports it.
+  It also removes modules that a new version no longer needs. `go.mod` does not show which those are,
+  so the simulation keeps them and names the candidates.
 
 ## AI analyst
 

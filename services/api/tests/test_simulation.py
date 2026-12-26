@@ -649,6 +649,26 @@ note = "web>=1.0 is mentioned"
     assert "+other" not in out.diff and out.manual == ["Set other to 2.0 in requirements.txt"]
 
 
+def test_go_modules_that_may_not_be_needed_any_more_are_named(registry: FakeRegistry) -> None:
+    base = "https://proxy.golang.org/example.com"
+    needs = {
+        "a/@v/v1.0.0": ["b v1.0.0", "c v1.0.0", "d v1.0.0", "gone v1.0.0"],
+        "a/@v/v1.1.0": ["b v1.0.0"],
+    }
+    for path, wanted in needs.items():
+        text = "module example.com/a\ngo 1.21\n"
+        text += "".join(f"require example.com/{n}\n" for n in wanted)
+        registry.pages[f"{base}/{path}.mod"] = httpx.Response(200, text=text)
+    edges = [("", "example.com/a@v1.0.0", None), ("", "example.com/d@v1.0.0", None)]
+    edges += [("", f"example.com/{n}@v1.0.0", None, "indirect") for n in "bc"]
+    engine = _engine(registry, edges, tool="go", ecosystem="go", lockfile="go.mod")
+    engine.upgrade(_id("example.com/a@v1.0.0", "go"), "v1.1.0")
+    # b is still needed, the project itself uses d, and nothing brings c in for certain.
+    assert "example.com/c@v1.0.0" in _labels(engine.finish())
+    (note,) = engine.uncertain
+    assert note.startswith("example.com/a@v1.1.0 no longer asks for example.com/c. They are kept")
+
+
 def test_cargo_and_go_patches() -> None:
     root = '[workspace]\nmembers = ["a"]\n'
     member = '[package]\nname = "a"\n[dependencies]\n'
@@ -665,7 +685,12 @@ def test_cargo_and_go_patches() -> None:
     assert out.files == ["a/Cargo.toml"]
     assert '+serde = { version = "1.2.0", features = ["x"] }' in out.diff
     assert '-log = "0.4"' in out.diff
-    assert "cargo update -p libc --precise 0.2.5" in out.commands
+    # The line of versions tells copies apart, and the manifest alone would allow a newer serde.
+    assert out.commands == [
+        "cargo update --workspace",
+        "cargo update -p serde@1 --precise 1.2.0",
+        "cargo update -p libc@0.2 --precise 0.2.5",
+    ]
 
     # The changed project lies outside the lockfile's directory, or cannot be found.
     files = {"fuzz/Cargo.toml": root, "a/Cargo.toml": member}
@@ -683,6 +708,48 @@ def test_cargo_and_go_patches() -> None:
         {"go.mod": "go"},
     )
     assert "+\texample.com/a v1.5.0\n" in out.diff and "-\texample.com/ab" not in out.diff
+    assert not out.manual
+
+    # `go mod tidy` brings a module back that the code still imports.
+    out = patch.build(
+        [_edit("remove", "example.com/a", "go.mod", "go")], {"go.mod": go_mod}, {"go.mod": "go"}
+    )
+    assert "-\texample.com/a v1.0.0" in out.diff
+    assert out.manual[0].startswith("Remove the imports of example.com/a from the code before")
+
+
+@pytest.mark.parametrize(
+    ("version", "line"),
+    [("1.2.3", "1"), ("0.4.9", "0.4"), ("0.0.3", "0.0.3"), ("1.0.0-rc.1", "1.0.0-rc.1")],
+)
+def test_the_line_of_a_crate(version: str, line: str) -> None:
+    assert patch._crate_line(version) == line
+
+
+@pytest.mark.parametrize("use", ["log", "dep:log", "log/std", "log?/std"])
+def test_a_crate_that_a_feature_names_is_not_removed(use: str) -> None:
+    text = '[package]\nname = "a"\n[dependencies]\nlog = { version = "0.4", optional = true }\n'
+    text += f'[features]\nloud = ["{use}"]\nother = ["logging"]\n'
+    edits = [_edit("remove", "log", "Cargo.lock", "cargo", project="a")]
+    out = patch.build(edits, {"Cargo.toml": text}, {"Cargo.lock": "cargo"})
+    assert not out.diff and not out.commands
+    assert out.manual[0].startswith("Remove log from Cargo.toml. Its features loud name log too")
+
+
+def test_an_outdated_cargo_lock_never_lowers_a_requirement() -> None:
+    text = '[package]\nname = "a"\n[dependencies.serde]\nversion = "1.0.9"\n'
+    lock = '[[package]]\nname = "serde"\nversion = "1.0.{}"\n'
+    edits = [_edit("set", "serde", "Cargo.lock", "cargo", version="1.0.7", project="a")]
+    files = {"Cargo.toml": text, "Cargo.lock": lock.format(5)}
+    out = patch.build(edits, files, {"Cargo.lock": "cargo"})
+    assert not out.diff and "Cargo.lock is out of date" in out.manual[0]
+    # With a lock that fits, going back is what the person asked for.
+    out = patch.build(edits, files | {"Cargo.lock": lock.format(12)}, {"Cargo.lock": "cargo"})
+    assert '+version = "1.0.7"' in out.diff and not out.manual
+    # Changed twice: the second change must not see the first one as a lock that does not fit.
+    edits = [edits[0] | {"version": v} for v in ("2.0.0", "3.0.0")]
+    out = patch.build(edits, files | {"Cargo.lock": lock.format(12)}, {"Cargo.lock": "cargo"})
+    assert '+version = "3.0.0"' in out.diff and not out.manual
 
 
 # -- API -------------------------------------------------------------------------------
