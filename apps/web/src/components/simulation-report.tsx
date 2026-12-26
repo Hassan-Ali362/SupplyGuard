@@ -24,6 +24,8 @@ const HOW: Record<string, string> = {
   forced: "needs an override",
   managed: "set under dependencyManagement in the project’s pom.xml",
   parent: "sets the versions of other packages; updated in the project’s pom.xml",
+  with_parent: "comes with a newer release of the package that needs it",
+  partly: "newest compatible release of what needs it; the rest needs a new major version of that",
   gone: "no longer installed after another fix",
 };
 
