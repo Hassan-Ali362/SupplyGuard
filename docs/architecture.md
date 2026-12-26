@@ -114,6 +114,20 @@ moves libraries of one group and version together, and takes a new major version
 packages whose version the project sets itself. A single change overrules just that package.
 Gradle projects are refused, because their lockfile does not say what needs what.
 
+.NET solutions hold many projects, each with its own versions, so they have a resolver of their
+own (`simulation/dotnet.py`). For each project and target framework, a version that the project
+names wins, and every other package gets the lowest version that all requirements accept. What
+unchanged packages need is read from `packages.lock.json`, the rest from the registry, using the
+build that fits the framework (`simulation/frameworks.py`). A change reaches projects that use
+the changed one. If a project names an older version than something now needs, which NuGet
+refuses, that version is raised too. A package that others bring in is fixed by naming it in the
+project. Versions are edited where they stand (`simulation/msbuild.py`): in the project file, in
+`Directory.Packages.props`, or in a property if nothing else uses it. Without a lockfile only
+direct packages are known, and the result says so. Projects with a `packages.config` are refused.
+
+If the first fixes bring in packages with critical or high findings of their own, those are
+tried once more.
+
 Packagist describes what a PHP package replaces or provides, and that counts as installed. A
 Gemfile is a Ruby program that is never run: only entries on one line with plain versions are
 edited, and any other change is described in words.
