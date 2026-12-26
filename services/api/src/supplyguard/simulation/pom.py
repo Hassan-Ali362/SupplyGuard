@@ -12,7 +12,7 @@ from xml.parsers import expat
 from supplyguard.deps.maven import Pom, read_pom
 from supplyguard.deps.model import LockfileError
 
-_START_TAG = re.compile(rb"<[^\s/>]+(?:\s+[^\s=]+\s*=\s*(?:\"[^\"]*\"|'[^']*'))*\s*/?>")
+START_TAG = re.compile(rb"<[^\s/>]+(?:\s+[^\s=]+\s*=\s*(?:\"[^\"]*\"|'[^']*'))*\s*/?>")
 
 Block = tuple[str, "str | list[Block]"]  # tag, and its text or children
 Splice = tuple[int, int, str]
@@ -49,7 +49,7 @@ def _tree(data: bytes) -> _Element:
 
     def start(tag: str, _attrs: dict[str, str]) -> None:
         at = parser.CurrentByteIndex
-        m = _START_TAG.match(data, at)
+        m = START_TAG.match(data, at)
         if m is None:
             raise CannotEdit
         element = _Element(tag.rpartition(":")[2], at, m.end())
