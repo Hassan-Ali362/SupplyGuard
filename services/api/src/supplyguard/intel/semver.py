@@ -45,6 +45,16 @@ def parse(text: str) -> Version | None:
     return Version(int(m.group(1)), int(m.group(2)), int(m.group(3)), pre)
 
 
+def full(text: str) -> str:
+    """1.20 as 1.20.0: Swift reads tags like that, and advisories are written like that."""
+    m = re.fullmatch(r"v?(\d+(?:\.\d+)?)", text.strip())
+    return ".".join([*m.group(1).split("."), "0", "0"][:3]) if m else text
+
+
+def parse_short(text: str) -> Version | None:
+    return parse(full(text))
+
+
 _ZERO = Version(0, 0, 0, (0,))  # OSV "introduced: 0" — below every real version
 
 
@@ -65,7 +75,7 @@ SCHEMES = {
     "crates.io": NPM,
     "Pub": NPM,
     "Hex": NPM,
-    "SwiftURL": NPM,
+    "SwiftURL": Scheme(parse_short, _ZERO),
     "Maven": Scheme(versions.parse_maven, versions.MAVEN_ZERO),
     "NuGet": Scheme(versions.parse_nuget, versions.NUGET_ZERO),
     "Packagist": Scheme(versions.parse_composer, versions.COMPOSER_ZERO),
