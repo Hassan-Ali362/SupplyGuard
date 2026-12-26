@@ -289,6 +289,12 @@ class Registry:
 
         return self._cached(("pom", group, artifact, version), load)
 
+    def maven_module(self, group: str, artifact: str, version: str) -> dict[str, Any]:
+        """Gradle's own metadata, which some libraries publish beside their POM."""
+        path = "/".join(quote(p, safe="") for p in (*group.split("."), artifact, version))
+        url = f"https://repo1.maven.org/maven2/{path}/{quote(f'{artifact}-{version}.module')}"
+        return self._cached(("module", group, artifact, version), lambda: self._json(url, "*/*"))
+
     def _maven_listing(self, name: str) -> Listing:
         group, _, artifact = name.partition(":")
         path = "/".join(quote(p, safe="") for p in (*group.split("."), artifact))
