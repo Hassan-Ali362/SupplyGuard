@@ -53,6 +53,7 @@ class LockGraph:
     unresolved: list[str] = field(default_factory=list)  # "parent -> name@spec"
     notes: list[str] = field(default_factory=list)
     unpinned: list[str] = field(default_factory=list)  # requirements without a version
+    gaps: list[str] = field(default_factory=list)  # files needed to resolve it, not found
     incomplete: str | None = None  # why the file cannot list every package, if it cannot
 
     def add(self, pkg: Package) -> Package:

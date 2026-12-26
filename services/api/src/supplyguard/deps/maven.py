@@ -8,6 +8,7 @@ dependencies of libraries are left out. Nothing is executed, and whatever cannot
 worked out is reported instead of assumed.
 """
 
+import copy
 import posixpath
 import re
 from collections.abc import Callable, Iterable
@@ -58,6 +59,7 @@ class Dependency:
     classifier: str = ""
     optional: bool = False
     exclusions: frozenset[tuple[str, str]] = frozenset()
+    asked: str | None = None  # the library's own version, where the project overrules it
 
     @property
     def name(self) -> str:
@@ -182,7 +184,7 @@ def read_pom(text: str, path: str) -> Pom:
     )
 
 
-def _fill(value: str | None, properties: dict[str, str]) -> str | None:
+def fill(value: str | None, properties: dict[str, str]) -> str | None:
     """Replaces ${…}; None if a variable has no value we know."""
     for _ in range(10):
         if value is None or "${" not in value:
@@ -209,6 +211,7 @@ class MavenResolver:
         self._fetch = fetch
         self._own: dict[str, Pom] = {}  # path -> POM
         self._models: dict[Coordinates, Model | None] = {}
+        self._poms: dict[Coordinates, Pom | None] = {}
         self.unavailable = False
         for path in project_poms:
             text = read(path)
@@ -217,13 +220,29 @@ class MavenResolver:
                     self._own[path] = read_pom(text, path)
                 except LockfileError:
                     continue  # reported when that file itself is analysed
-        self._own_names: dict[str, str] = {}
+        self._own_names = self._names()
+
+    def _names(self) -> dict[str, str]:
+        names: dict[str, str] = {}
         for path, pom in self._own.items():
-            self._own_names.setdefault(f"{pom.group}:{pom.artifact}", path)
+            names.setdefault(f"{pom.group}:{pom.artifact}", path)
+        return names
+
+    def with_files(self, texts: dict[str, str]) -> "MavenResolver":
+        """A copy in which some of the project's files differ. Published POMs are shared."""
+        other = copy.copy(self)
+        other._own = self._own | {path: read_pom(text, path) for path, text in texts.items()}
+        other._own_names = other._names()
+        return other
 
     # -- Effective models --------------------------------------------------------------
 
     def _published(self, at: Coordinates) -> Pom | None:
+        if at not in self._poms:
+            self._poms[at] = self._read_published(at)
+        return self._poms[at]
+
+    def _read_published(self, at: Coordinates) -> Pom | None:
         if not all(_COORDINATE.fullmatch(part) and ".." not in part for part in at):
             return None
         try:
@@ -252,18 +271,24 @@ class MavenResolver:
                     return found, candidate
         return self._published(pom.parent), None
 
-    def _model(self, pom: Pom, path: str | None, depth: int = 0) -> Model:
-        model = Model()
-        lineage = [pom]
+    def lineage(
+        self, pom: Pom, path: str | None
+    ) -> tuple[list[tuple[Pom, str | None]], str | None]:
+        """The POM and its parents, with the path of those in the project, and the parent
+        that was not found, if any."""
+        lineage = [(pom, path)]
         current, where = pom, path
         while current.parent is not None and len(lineage) < _MAX_PARENTS:
             above, where = self._parent(current, where)
             if above is None:
-                model.missing.append(":".join(current.parent))
-                break
-            lineage.append(above)
+                return lineage, ":".join(current.parent)
+            lineage.append((above, where))
             current = above
+        return lineage, None
 
+    @staticmethod
+    def properties(lineage: list[Pom]) -> dict[str, str]:
+        pom = lineage[0]
         properties: dict[str, str] = {}
         for ancestor in reversed(lineage):
             properties |= ancestor.properties
@@ -278,16 +303,49 @@ class MavenResolver:
             if value:
                 for prefix in ("project.", "pom.", ""):
                     properties.setdefault(prefix + key, value)
+        return properties
+
+    def outside(self) -> list[tuple[str, Pom, Dependency]]:
+        """Parents and imported version lists that the project's files take from Maven
+        Central: file, its POM, and the reference. A parent has the scope "parent"."""
+        out = []
+        for path, pom in self._own.items():
+            above, where = self._parent(pom, path)
+            if above is not None and where is None and pom.parent is not None:
+                out.append((path, pom, Dependency(*pom.parent, scope="parent")))
+            out += [
+                (path, pom, dep)
+                for dep in pom.managed
+                if dep.scope == "import" and dep.name not in self._own_names
+            ]
+        return out
+
+    def own_lineage(self, path: str) -> tuple[list[tuple[Pom, str]], dict[str, str]]:
+        """The project's own files that shape `path`, nearest first, and all variables."""
+        lineage, _ = self.lineage(self._own[path], path)
+        own = [(pom, where) for pom, where in lineage if where is not None]
+        return own, self.properties([pom for pom, _ in lineage])
+
+    def _model(self, pom: Pom, path: str | None, depth: int = 0) -> Model:
+        model = Model()
+        found_lineage, not_found = self.lineage(pom, path)
+        if not_found:
+            model.missing.append(not_found)
+        lineage = [p for p, _ in found_lineage]
+        properties = self.properties(lineage)
 
         def filled(dep: Dependency) -> Dependency:
+            written = (dep.group, dep.artifact, dep.version, dep.scope, dep.classifier, dep.type)
+            if not any(part and "${" in part for part in written):
+                return dep
             return replace(
                 dep,
-                group=_fill(dep.group, properties) or dep.group,
-                artifact=_fill(dep.artifact, properties) or dep.artifact,
-                version=_fill(dep.version, properties),
-                scope=_fill(dep.scope, properties),
-                classifier=_fill(dep.classifier, properties) or "",
-                type=_fill(dep.type, properties) or "jar",
+                group=fill(dep.group, properties) or dep.group,
+                artifact=fill(dep.artifact, properties) or dep.artifact,
+                version=fill(dep.version, properties),
+                scope=fill(dep.scope, properties),
+                classifier=fill(dep.classifier, properties) or "",
+                type=fill(dep.type, properties) or "jar",
             )
 
         imports = []
@@ -358,7 +416,7 @@ class MavenResolver:
                     kind = {"test": "dev"}.get(dep.scope or "", "prod")
                     kind = "optional" if dep.optional and kind == "prod" else kind
                 if dep.key in selected:  # the declaration nearest to the project won
-                    graph.link(parent, selected[dep.key], kind, dep.version)
+                    graph.link(parent, selected[dep.key], kind, dep.asked or dep.version)
                     continue
                 version = dep.version
                 if version and re.fullmatch(r"\[[^,\[\]()]+\]", version):
@@ -380,12 +438,12 @@ class MavenResolver:
                     )
                 )
                 selected[dep.key] = package.key
-                graph.link(parent, package.key, kind, dep.version)
+                graph.link(parent, package.key, kind, dep.asked or dep.version)
                 if not local:
                     opened.append(((dep.group, dep.artifact, version), package.key, excluded))
             level = self._below(opened, model, gaps)
 
-        missing = [*model.missing, *gaps]
+        missing = graph.gaps = [*model.missing, *gaps]
         if missing:
             listed = ", ".join(dict.fromkeys(missing[:3]))
             why = (
@@ -410,9 +468,10 @@ class MavenResolver:
         model: Model,
         gaps: list[str],
     ) -> list[tuple[Dependency, str, frozenset[tuple[str, str]], bool]]:
-        if len(opened) > 1:
+        unread = dict.fromkeys(at for at, _, _ in opened if at not in self._models)
+        if len(unread) > 1:
             with ThreadPoolExecutor(max_workers=8) as pool:
-                list(pool.map(self._library, dict.fromkeys(at for at, _, _ in opened)))
+                list(pool.map(self._library, unread))
         out = []
         for at, parent, excluded in opened:
             library = self._library(at)
@@ -435,6 +494,7 @@ class MavenResolver:
                     dep = replace(
                         dep,
                         version=rule.version or dep.version,
+                        asked=dep.version,
                         exclusions=dep.exclusions | rule.exclusions,
                     )
                 out.append((dep, parent, excluded | dep.exclusions, False))
