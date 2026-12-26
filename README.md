@@ -169,3 +169,7 @@ simulation for Gradle, .NET, Dart, Elixir and Swift, and languages without a com
 source, such as C and C++.
 
 See [docs/architecture.md](docs/architecture.md) and [docs/security.md](docs/security.md).
+
+## Licence
+
+[MIT](LICENSE) © 2026 Hassan Ali
