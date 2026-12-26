@@ -72,7 +72,9 @@ def test_provider_errors_are_explained_without_the_key(
 
 def test_configuration() -> None:
     def settings(**kw) -> Settings:  # noqa: ANN003
-        return Settings(_env_file=None, **kw)
+        # Not the ones of whoever runs the tests.
+        unset = dict.fromkeys(("llm_provider", "llm_api_key", "llm_model", "llm_base_url"), "")
+        return Settings(_env_file=None, **(unset | kw))
 
     for bad in (
         settings(llm_provider=""),
