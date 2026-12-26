@@ -67,8 +67,8 @@ vulnerable on purpose (25 December 2026; waiting times are shortened):
 | SBOM | Syft inventory of every ecosystem it recognises, searchable by name and licence, with CycloneDX and SPDX export. Components are grouped by licence type as an aid, not legal advice. Listing a component is not a vulnerability check. |
 | Licence policy | Per workspace: allow, review or refuse each licence group, with exceptions for single licences. Applied to every scan, old and new. Nothing is judged until a policy is saved. Syft works offline from lockfiles, so many Python, Go and Rust components have no licence data. |
 | SBOM comparison | Components added, removed or updated since the previous scan of a repository, or any other scan of it, with licence changes. |
-| What-if simulation (npm, Python, Go, Rust, Java with Maven) | Try removing, upgrading, downgrading or replacing packages, or fixing every critical and high finding, on a copy of a scan. Shows the predicted score, findings fixed and introduced, version conflicts, likely breaking changes, licence changes and a graph of the difference. New versions are resolved from public registry data, so the result is a prediction, and gaps are listed. Private registries are not consulted. |
-| Remediation patch | A diff of `package.json`, `pyproject.toml`, `Pipfile`, requirements files, `Cargo.toml`, `go.mod` or `pom.xml` to review and apply yourself, with the command that refreshes the lockfile. SupplyGuard never changes a repository. Edits it cannot make safely are described instead. |
+| What-if simulation (npm, Python, Go, Rust, PHP, Ruby, Java with Maven) | Try removing, upgrading, downgrading or replacing packages, or fixing every critical and high finding, on a copy of a scan. Shows the predicted score, findings fixed and introduced, version conflicts, likely breaking changes, licence changes and a graph of the difference. New versions are resolved from public registry data, so the result is a prediction, and gaps are listed. Private registries are not consulted. |
+| Remediation patch | A diff of `package.json`, `pyproject.toml`, `Pipfile`, requirements files, `Cargo.toml`, `go.mod`, `pom.xml`, `composer.json`, `Gemfile` or gemspecs to review and apply yourself, with the command that refreshes the lockfile. SupplyGuard never changes a repository. Edits it cannot make safely are described instead. |
 | Attack graph | Interactive React Flow graph of every path from the project to each vulnerable package. It is laid out by dependency depth (very large graphs are cut to shortest paths, and say so), can include or hide dev-only packages, and lists each package's advisories. |
 | Vulnerabilities & malicious packages | Every registry package checked against OSV.dev (GHSA, OpenSSF malicious packages and more). Severity comes from the advisory's own rating, else its CVSS v3 vector, else "unknown". Fixed versions, affected ranges, dependency paths and deterministic remediation text per finding. If OSV.dev is unreachable the scan is marked **partial**, never clean. |
 | Package trust | npm and PyPI metadata checked for signs of malice: names resembling well-known packages, suspicious install scripts, new publishers, removed versions, inflated version numbers and more, documented in [docs/package-trust.md](docs/package-trust.md). Five levels with evidence and confidence; only a published advisory makes a package "confirmed malicious". Other packages are checked for malicious-package advisories, Rust also for similar names. Code inside packages is not examined. |
@@ -159,13 +159,13 @@ docs/                architecture, security, risk score, package trust, deployme
 | 8 | Policies, monitoring, webhooks, posture timeline, container scanning | ✅ |
 | 9 | Hardening, performance, deployment | ✅ |
 | 10 | Java, .NET, PHP, Ruby, Dart, Elixir and Swift dependencies; Yarn 2+ and Bun lockfiles | ✅ |
-| 11 | What-if simulation and patches for Java projects built with Maven | ✅ |
+| 11 | What-if simulation and patches for Java projects built with Maven, PHP and Ruby | ✅ |
 
 An ecosystem is listed as *analysed* only once its parser and vulnerability integration
 pass fixture tests (`services/api/src/supplyguard/ecosystems.py`).
 
 Not included: private GitHub repositories, pull requests opened by SupplyGuard, email, what-if
-simulation for Gradle, .NET, PHP, Ruby, Dart, Elixir and Swift, and languages without a common lockfile or advisory
+simulation for Gradle, .NET, Dart, Elixir and Swift, and languages without a common lockfile or advisory
 source, such as C and C++.
 
 See [docs/architecture.md](docs/architecture.md) and [docs/security.md](docs/security.md).

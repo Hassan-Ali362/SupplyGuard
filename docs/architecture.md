@@ -88,12 +88,17 @@ The worker copies the scan's graph and applies each change to the copy
 
 1. A new version's dependencies come from the registry's metadata. An installed version that
    fits is reused; otherwise the version the package manager would normally pick is added.
-   npm can install two versions side by side, Cargo only incompatible ones, Python and Go one.
+   npm can install two versions side by side, Cargo only incompatible ones, the others one.
 2. Packages nothing needs any more are dropped, and depth and dev-only status recomputed.
 3. Package versions the scan did not have are looked up in OSV.dev. Both sides are scored
    by the same code as scans.
 4. "Fix every critical and high finding" tries, per package: a version that the requesting
    packages accept, then an override (npm, pnpm, Yarn, uv, PDM), and otherwise says why not.
+   Composer and Bundler have no overrides, so there the newest compatible release of the direct
+   dependency that holds the package back is tried first, such as `rails` for `actionpack`.
+   They also refuse conflicting versions outright, so a fix that causes a conflict, or that no
+   PHP or Ruby version allowed by the project (`simulation/runtimes.py`) can run, is dropped and
+   the next version tried.
 
 Maven projects have no lockfile, so they take another route (`simulation/java.py`). The change
 is made to a copy of the project's `pom.xml` files (`simulation/pom.py`), and the scan's own
@@ -108,6 +113,10 @@ their newest release with the same major version, if that changes an affected pa
 moves libraries of one group and version together, and takes a new major version only for
 packages whose version the project sets itself. A single change overrules just that package.
 Gradle projects are refused, because their lockfile does not say what needs what.
+
+Packagist describes what a PHP package replaces or provides, and that counts as installed. A
+Gemfile is a Ruby program that is never run: only entries on one line with plain versions are
+edited, and any other change is described in words.
 
 Known limits, shown with each result where they apply: Python markers are evaluated for
 Linux and CPython 3.13; Cargo features are not resolved; flat lockfiles do not record what
