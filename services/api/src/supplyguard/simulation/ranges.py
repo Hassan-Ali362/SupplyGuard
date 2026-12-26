@@ -8,7 +8,7 @@ import re
 
 from packaging.specifiers import InvalidSpecifier, SpecifierSet
 
-from supplyguard.intel import pep440, semver
+from supplyguard.intel import pep440, semver, versions
 from supplyguard.intel.semver import Version
 
 _PARTIAL = re.compile(
@@ -155,7 +155,32 @@ def go(version: str, spec: str) -> bool | None:
     return None if installed is None or minimum is None else installed >= minimum
 
 
-_CHECKS = {"npm": npm, "pypi": pypi, "cargo": cargo, "go": go}
+_INTERVAL = re.compile(r"([\[(])([^\[\](),]*)(,?)([^\[\](),]*)([\])])")
+
+
+def maven(version: str, spec: str) -> bool | None:
+    """A plain version is only a preference, which the project may overrule; [1,2) is not."""
+    installed = versions.parse_maven(version)
+    if installed is None:
+        return None
+    if spec[:1] not in ("[", "("):
+        return None if versions.parse_maven(spec) is None else True
+    if _INTERVAL.sub("", spec).strip(", "):
+        return None
+    for opening, low_text, comma, high_text, closing in _INTERVAL.findall(spec):
+        low, high = versions.parse_maven(low_text), versions.parse_maven(high_text)
+        if (low_text.strip() and low is None) or (high_text.strip() and high is None):
+            return None
+        if not comma:
+            high = low
+        above = low is None or low < installed or (low == installed and opening == "[")
+        below = high is None or installed < high or (high == installed and closing == "]")
+        if above and below:
+            return True
+    return False
+
+
+_CHECKS = {"npm": npm, "pypi": pypi, "cargo": cargo, "go": go, "maven": maven}
 
 
 def satisfies(ecosystem: str, version: str, spec: str | None) -> bool | None:
@@ -168,10 +193,29 @@ def order_key(ecosystem: str, version: str):  # noqa: ANN201
     """Sort key; versions that cannot be parsed sort first."""
     if ecosystem == "pypi":
         return pep440.parse(version) or pep440.ZERO
+    if ecosystem == "maven":
+        return versions.parse_maven(version) or versions.MAVEN_ZERO
     return semver.parse(version) or Version(0, 0, 0, _LOWEST)
 
 
+_MAVEN_PRE = re.compile(
+    r"(?:^|[\d._-])(?:alpha|beta|milestone|rc|cr|snapshot|preview|pre|ea|dev)(?![a-z])"
+    r"|[\d._-][abm]-?\d",
+    re.I,
+)
+_MAVEN_PLAIN = re.compile(r"(?:final|ga|release|sp\d*|v\d{8}\d*)?", re.I)
+
+
+def maven_variant(version: str) -> str:
+    """Builds of one release for different platforms, such as 33.0-jre and 33.0-android."""
+    m = re.search(r"[.-]([A-Za-z]\w*)$", version)
+    word = m.group(1).lower() if m else ""
+    return "" if _MAVEN_PLAIN.fullmatch(word) else word
+
+
 def is_prerelease(ecosystem: str, version: str) -> bool:
+    if ecosystem == "maven":
+        return bool(_MAVEN_PRE.search(version))
     if ecosystem == "pypi":
         parsed = pep440.parse(version)
         return parsed is not None and parsed.is_prerelease
@@ -184,6 +228,17 @@ def breaking(ecosystem: str, old: str, new: str) -> bool | None:
     if ecosystem == "pypi":
         a, b = pep440.parse(old), pep440.parse(new)
         return None if a is None or b is None else a.major != b.major
+    if ecosystem == "maven":
+        # Versions may have any number of parts, so only the first two are compared.
+        before, after = (
+            tuple(int(p or 0) for p in m.groups())
+            if (m := re.match(r"(\d+)(?:\.(\d+))?", v))
+            else None
+            for v in (old, new)
+        )
+        if before is None or after is None:
+            return None
+        return before[0] != after[0] or (before[0] == 0 and before != after)
     x, y = semver.parse(old), semver.parse(new)
     if x is None or y is None:
         return None

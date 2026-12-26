@@ -31,6 +31,7 @@ _NAMES = {
     "pypi": re.compile(r"^[A-Za-z0-9]([A-Za-z0-9._-]*[A-Za-z0-9])?$"),
     "cargo": re.compile(r"^[A-Za-z][A-Za-z0-9_-]*$"),
     "go": re.compile(r"^[A-Za-z0-9][A-Za-z0-9._~/-]*$"),
+    "maven": re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]*:[A-Za-z0-9_][A-Za-z0-9_.-]*$"),
 }
 _VERSION = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.+!_-]{0,127}$")
 
@@ -164,6 +165,7 @@ class Registry:
             "pypi": self._pypi_listing,
             "cargo": self._cargo_listing,
             "go": self._go_listing,
+            "maven": self._maven_listing,
         }[ecosystem]
         listing: Listing = self._cached(("list", ecosystem, name), lambda: load(name))
         return listing
@@ -176,6 +178,7 @@ class Registry:
             "pypi": self._pypi_release,
             "cargo": self._cargo_release,
             "go": self._go_release,
+            "maven": self._maven_release,
         }[ecosystem]
         release: Release = self._cached(
             ("release", ecosystem, name, version), lambda: load(name, version)
@@ -238,6 +241,28 @@ class Registry:
                 return raw.decode("latin-1")
 
         return self._cached(("pom", group, artifact, version), load)
+
+    def _maven_listing(self, name: str) -> Listing:
+        group, _, artifact = name.partition(":")
+        path = "/".join(quote(p, safe="") for p in (*group.split("."), artifact))
+        url = f"https://repo1.maven.org/maven2/{path}/maven-metadata.xml"
+        text = self._get(url, "*/*").decode("utf-8", "replace")
+        versions = [
+            v for v in re.findall(r"<version>\s*([^<\s]+)\s*</version>", text) if _VERSION.match(v)
+        ]
+        # Some old libraries were first published with a date, which sorts above everything.
+        numbered = [v for v in versions if not re.match(r"(?:19|20)\d{6}(?!\d)", v)]
+        versions = sorted(
+            set(numbered or versions), key=lambda v: (ranges.order_key("maven", v), v)
+        )
+        stable = [v for v in versions if not ranges.is_prerelease("maven", v)]
+        return Listing(versions, (stable or versions or [None])[-1])
+
+    def _maven_release(self, name: str, version: str) -> Release:
+        """Only that it exists: what it needs depends on the project (simulation/java.py)."""
+        text = self.maven_pom(*name.split(":"), version)
+        moved = re.search(r"<relocation>(.*?)</relocation>", text, re.S)
+        return Release(name, version, deprecated="moved to a new name" if moved else None)
 
     # -- npm ---------------------------------------------------------------------------
 
