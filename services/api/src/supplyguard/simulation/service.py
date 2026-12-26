@@ -35,12 +35,12 @@ from supplyguard.models import (
 from supplyguard.scanning.analysis import load_advisories, match_package, pom_fetcher
 from supplyguard.scoring import risk
 from supplyguard.security.ratelimit import get_redis
-from supplyguard.simulation import ranges
+from supplyguard.simulation import declared, ranges
 from supplyguard.simulation.dotnet import LOCKFILE, DotnetProject
 from supplyguard.simulation.engine import Engine, InvalidChange
 from supplyguard.simulation.java import JavaProject, review
 from supplyguard.simulation.registry import PackageNotFound, Registry, RegistryUnavailable
-from supplyguard.simulation.runtimes import allowed_runtimes
+from supplyguard.simulation.runtimes import allowed_dart, allowed_runtimes
 from supplyguard.storage import get_storage
 
 Key = tuple[str, str, str]  # ecosystem, name, version
@@ -289,6 +289,10 @@ def _demanding(runtime: str) -> bool:
         return ranges.satisfies("packagist", "8.1.0", spec) is not True
     if language == "Ruby":
         return ranges.satisfies("rubygems", "3.1.0", spec) is not True
+    if language == "Dart":
+        return ranges.satisfies("pub", "3.0.0", spec) is not True
+    if language == "Swift":
+        return ranges.satisfies("swift", "5.9.0", spec) is not True
     return True
 
 
@@ -593,8 +597,8 @@ def _source_files(scan: Scan, *names: str) -> dict[str, str]:
 
 
 def _runtimes(scan: Scan, tools: dict[str, str]) -> dict[str, list[str]]:
-    """The PHP and Ruby versions that projects allow, as far as their files say."""
-    beside = {"composer": "composer.json", "bundler": "Gemfile"}
+    """The PHP, Ruby and Dart versions that projects allow, as far as their files say."""
+    beside = {"composer": "composer.json", "bundler": "Gemfile", "pub": "pubspec.yaml"}
     wanted = {
         lockfile: posixpath.join(posixpath.dirname(lockfile), beside[tool])
         for lockfile, tool in tools.items()
@@ -604,10 +608,23 @@ def _runtimes(scan: Scan, tools: dict[str, str]) -> dict[str, list[str]]:
         return {}
     files = _source_files(scan, *beside.values())
     return {
-        lockfile: allowed_runtimes(files[path])
+        lockfile: (allowed_dart if path.endswith(".yaml") else allowed_runtimes)(files[path])
         for lockfile, path in wanted.items()
         if path in files
     }
+
+
+def _declared(scan: Scan, tools: dict[str, str], eco: str) -> dict[str, dict[str, str | None]]:
+    """What the projects ask for themselves, by lockfile."""
+    manifest = declared.FILES[eco]
+    files = _source_files(scan, manifest)
+    out = {}
+    for lockfile, tool in tools.items():
+        if tool == {"pub": "pub", "hex": "mix", "swift": "swiftpm"}[eco]:
+            out[lockfile] = declared.read(
+                eco, [files[p] for p in declared.beside(eco, lockfile, files)]
+            )
+    return out
 
 
 def _open_java(scan: Scan, summary: dict[str, Any], registry: Registry) -> JavaProject:
@@ -659,10 +676,13 @@ def simulate(db: Session, sim: Simulation, registry: Registry) -> dict[str, Any]
         tools,
         open_java=lambda: _open_java(scan, summary, registry),
         open_dotnet=lambda: _open_dotnet(scan, summary, registry),
+        open_declared=lambda eco: _declared(scan, tools, eco),
         runtimes=_runtimes(scan, tools),
     )
     outcomes = _apply(db, engine, sim.changes, ids, known, records)
-    after = engine.finish()
+    engine.finish()
+    engine.unfill()
+    after = engine.graph
     engine.conflicts += review(before, after)
 
     had = _packages(before)

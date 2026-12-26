@@ -21,6 +21,7 @@ from packaging.utils import canonicalize_name
 from supplyguard.deps.golang import parse_go_mod
 from supplyguard.deps.model import LockfileError
 from supplyguard.deps.nuget import PROJECT_FILES, SHARED
+from supplyguard.simulation.declared import beside, edit, uses_flutter
 from supplyguard.simulation.engine import updated_spec
 from supplyguard.simulation.msbuild import edit_project, project_file
 from supplyguard.simulation.pom import edit_pom
@@ -433,7 +434,11 @@ _MANIFESTS = {
     "maven": "pom.xml",
     "composer": "composer.json",
     "bundler": "Gemfile",
+    "pub": "pubspec.yaml",
+    "mix": "mix.exs",
+    "swiftpm": "Package.swift",
 }
+_DECLARED = ("pub", "mix", "swiftpm")  # simulation/declared.py reads and edits these
 _ALL = "--with-all-dependencies"
 _REFRESH = {
     "npm": "npm install",
@@ -451,6 +456,8 @@ _REFRESH = {
     "composer": f"composer update {{name}} {_ALL}",
     "bundler": "bundle install",
     "nuget": "dotnet restore",
+    "pub": "dart pub get",
+    "mix": "mix deps.get",
 }
 _REFRESH_ONE = {
     "npm": "npm update {name}",
@@ -465,6 +472,9 @@ _REFRESH_ONE = {
     "go": "go get {name}@{version}",
     "composer": "composer update {name}:{version} --with-dependencies",
     "bundler": "bundle update {name} --conservative",
+    "pub": "dart pub upgrade {name}",
+    "mix": "mix deps.update {name}",
+    "swiftpm": "swift package update {name}",
 }
 
 
@@ -560,6 +570,12 @@ def build(edits: list[dict[str, Any]], files: dict[str, str], tools: dict[str, s
         if directory and not re.fullmatch(r"[\w./@-]+", directory):
             directory = "the project's directory"
         names = [change["name"], change.get("new_name")]
+        if tool == "swiftpm":
+            names = [str(n).rpartition("/")[2] for n in names if n]
+        if tool == "pub" and uses_flutter(
+            files.get(posixpath.join(posixpath.dirname(lockfile), "pubspec.yaml"), "")
+        ):
+            template = template.replace("dart pub", "flutter pub")
         name = " ".join(n for n in names if n)
         if tool == "composer" and template == _REFRESH[tool]:
             # Composer refuses to update some packages while others no longer match the lock.
@@ -584,7 +600,9 @@ def build(edits: list[dict[str, Any]], files: dict[str, str], tools: dict[str, s
             patch.manual.append(_describe(change, path))
             continue
         if change["action"] == "refresh":
-            if tool in _REFRESH_ONE:
+            if tool == "swiftpm" and path not in files:  # Xcode keeps the versions elsewhere
+                patch.manual.append(f"Update {change['name']} to {change['version']} in Xcode")
+            elif tool in _REFRESH_ONE:
                 command(tool, change["lockfile"], _REFRESH_ONE[tool], change)
             else:
                 patch.manual.append(_describe(change, path))
@@ -592,6 +610,13 @@ def build(edits: list[dict[str, Any]], files: dict[str, str], tools: dict[str, s
         try:
             if path is None or path not in edited:
                 raise _CannotEdit
+            if tool in _DECLARED:
+                own = beside(change["ecosystem"], change["lockfile"], files)
+                edited |= edit(edited, own, change, updated_spec)
+                gone = change["action"] in ("remove", "replace")
+                template = (_REFRESH if gone else _REFRESH_ONE)[tool]
+                command(tool, change["lockfile"], template, change)
+                continue
             if tool == "nuget":
                 edited |= edit_project(edited, path, change)
             else:

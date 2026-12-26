@@ -20,6 +20,7 @@ from supplyguard.deps.others import (
     swift_name,
 )
 from supplyguard.deps.yarnberry import parse_yarn_berry_lock
+from supplyguard.ecosystems import ECOSYSTEMS
 from supplyguard.intel import advisories, semver
 from supplyguard.simulation.registry import PackageNotFound, RegistryUnavailable
 from tests.conftest import FakeOsv, FakePackages
@@ -849,17 +850,9 @@ def test_findings_end_to_end(
         assert finding["package"]["name"] == name and finding["fixed_versions"] == [fixed]
         assert advice in " ".join(finding["remediation"]["steps"])
 
-    # What-if changes are refused for these with a reason, not answered with a guess.
-    url = f"/api/v1/orgs/{org}/scans/{scan['id']}"
-    finding_id = found["pub"]["id"]
-    dep = client.get(f"/api/v1/orgs/{org}/findings/{finding_id}").json()["dependency_id"]
-    refused = client.get(f"{url}/dependencies/{dep}/options")
-    assert refused.status_code == 409 and "Dart" in refused.json()["error"]["message"]
-    ecosystems = {e["id"]: e for e in client.get("/api/v1/meta/ecosystems").json()}
-    assert ecosystems["maven"]["analysis_supported"]
-    assert ecosystems["maven"]["simulation_supported"]
-    assert ecosystems["nuget"]["simulation_supported"]
-    assert not ecosystems["pub"]["simulation_supported"]
+    supported = {e["id"] for e in client.get("/api/v1/meta/ecosystems").json()
+                 if e["simulation_supported"]}  # fmt: skip
+    assert supported == {e for e in ECOSYSTEMS if e != "container"}
 
 
 def test_projects_without_known_versions_make_the_score_a_minimum(client: TestClient) -> None:

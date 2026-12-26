@@ -8,10 +8,12 @@ real lockfile. Everything that could not be determined is recorded, never assume
 import contextlib
 from collections import deque
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
 
 from supplyguard.deps.graph import INDIRECT_KINDS, Ident, Node, ScanGraph
+from supplyguard.intel import semver
 from supplyguard.simulation import ranges
 from supplyguard.simulation.registry import (
     NotSimulated,
@@ -29,12 +31,24 @@ if TYPE_CHECKING:
 
 # One version of a package per project; npm can install several side by side, and Cargo
 # can do so for incompatible versions.
-_FLAT = {"pypi", "go", "packagist", "rubygems"}
+_FLAT = {"pypi", "go", "packagist", "rubygems", "pub", "hex", "swift"}
+# What the project asks for, and for Dart and Swift what packages need, is not in the lockfile.
+_FILLED = {"pub", "hex", "swift"}
 # Nothing can be forced here, so a fix may need a newer release of what asks for a package.
-_LIFTED = {"packagist", "rubygems"}
+_LIFTED = {"packagist", "rubygems", *_FILLED}
 _TRIES = 8  # versions tried before a fix is given up
 # Tools whose command for one package takes the newest version that the ranges allow.
-_TAKES_NEWEST = {"npm", "rubygems"}
+_TAKES_NEWEST = {"npm", "rubygems", *_FILLED}
+# Flutter needs exactly one version of these, which changes with Flutter itself.
+_FLUTTERS = frozenset(
+    [
+        *("async", "boolean_selector", "characters", "clock", "collection", "fake_async", "intl"),
+        *("leak_tracker", "leak_tracker_flutter_testing", "leak_tracker_testing", "matcher"),
+        *("material_color_utilities", "meta", "path", "source_span", "stack_trace"),
+        *("stream_channel", "string_scanner", "term_glyph", "test_api", "vector_math"),
+        "vm_service",
+    ]
+)
 # Tools that can force a version on packages that did not ask for it.
 OVERRIDE_TOOLS = {"npm", "pnpm", "yarn", "bun", "uv", "pdm"}
 _MAX_NEW_PACKAGES = 400
@@ -88,7 +102,9 @@ class Engine:
     open_java: "Callable[[], JavaProject] | None" = None
     # The same for .NET projects and their lockfiles.
     open_dotnet: "Callable[[], DotnetProject] | None" = None
-    # lockfile -> the PHP or Ruby versions its project allows, where it says so
+    # Per lockfile, the packages a project asks for itself (simulation/declared.py).
+    open_declared: "Callable[[str], dict[str, dict[str, str | None]]] | None" = None
+    # lockfile -> the PHP, Ruby or Dart versions its project allows, where it says so
     runtimes: dict[str, list[str]] = field(default_factory=dict)
     edits: list[ManifestEdit] = field(default_factory=list)
     conflicts: list[Conflict] = field(default_factory=list)
@@ -97,6 +113,7 @@ class Engine:
     _reachable: set[Ident] = field(default_factory=set)
     # Conflicts met on the way, with a check whether they still hold in the end.
     _passing: list[tuple[Conflict, Callable[[], bool]]] = field(default_factory=list)
+    _filled: set[str] = field(default_factory=set)
     _java: "JavaProject | None" = None
     _java_error: str | None = None
     _dotnet: "DotnetProject | None" = None
@@ -215,6 +232,52 @@ class Engine:
         self.graph.nodes.pop(ident, None)
         for edge in [e for e in self.graph.edges if ident in e]:
             del self.graph.edges[edge]
+
+    # -- What the lockfile leaves out ----------------------------------------------------
+
+    def _fill(self, eco: str) -> None:
+        """Adds what the project asks for and what packages need, so that a change can be
+        checked against it. `unfill` takes that away again."""
+        if eco not in _FILLED or eco in self._filled or self.open_declared is None:
+            return
+        self._filled.add(eco)
+        edges = self.graph.edges
+        for lockfile, wanted in self.open_declared(eco).items():
+            for pair, (kind, _) in list(edges.items()):
+                parent, child = self.graph.nodes[pair[0]], self.graph.nodes[pair[1]]
+                ours = parent.is_root and parent.version == lockfile and parent.ecosystem == eco
+                if ours and child.name in wanted and kind not in INDIRECT_KINDS:
+                    edges[pair] = (kind, wanted[child.name])
+        if eco == "hex":
+            return  # the rest is in its lockfile
+        nodes = [n for n in self.graph.registry_packages() if n.ecosystem == eco]
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            releases = list(pool.map(self._release, nodes))
+        for node, release in zip(nodes, releases, strict=True):
+            for need in release.requires if release else ():
+                for child in self._versions(eco, need.name, node.sources):
+                    if ranges.satisfies(eco, child.version, need.spec) is not False:
+                        self._link(node, child, need)
+        for sdk in [n for n in self.graph.nodes.values() if eco == "pub" and n.name == "flutter"]:
+            for child in nodes:
+                if child.name in _FLUTTERS and child.sources & sdk.sources:
+                    edges[(sdk.ident, child.ident)] = ("prod", child.version)
+        for parent_id, child_id in [p for p, (k, _) in edges.items() if k in INDIRECT_KINDS]:
+            if child_id[4] == eco and len(self._parents(child_id)) > 1:
+                del edges[(parent_id, child_id)]
+        self.finish()
+
+    def unfill(self) -> None:
+        """Leaves the graph as a scan of the new lockfile would have it."""
+        for eco in self._filled - {"hex"}:
+            for pair in [p for p in self.graph.edges if p[0][4] == eco and not p[0][2]]:
+                del self.graph.edges[pair]
+            roots = {n.version: n.ident for n in self.graph.roots if n.ecosystem == eco}
+            for node in self.graph.nodes.values():
+                for root in (roots.get(s) for s in node.sources if not node.is_root):
+                    if node.ecosystem == eco and root:
+                        self.graph.edges.setdefault((root, node.ident), ("indirect", None))
+        self.graph.recompute()
 
     # -- Maven -------------------------------------------------------------------------
 
@@ -439,6 +502,7 @@ class Engine:
 
     def remove(self, ident: Ident) -> None:
         node = self.graph.nodes[ident]
+        self._fill(node.ecosystem)
         if node.ecosystem == "maven":
             java = self._open_java(node)
             needed_by = [p for p in map(self.graph.nodes.get, self._parents(ident)) if p]
@@ -500,6 +564,7 @@ class Engine:
         node = self.graph.nodes[ident]
         if version == node.version:
             raise InvalidChange(f"{node.name} is already at {version}")
+        self._fill(node.ecosystem)
         self.registry.release(node.ecosystem, node.name, version)  # must exist
         if node.ecosystem == "maven":
             java = self._open_java(node)
@@ -520,6 +585,20 @@ class Engine:
         for parent_id in self._parents(ident):
             parent = self.graph.nodes[parent_id]
             kind, spec = self.graph.edges[(parent_id, ident)]
+            if (
+                parent.first_party
+                and node.ecosystem in _FILLED
+                and (spec is None or ranges.satisfies(node.ecosystem, version, spec))
+            ):
+                self._move(parent_id, ident, new.ident, spec)
+                self._edit("refresh", parent, new, kind, spec, version=version)
+                if kind in INDIRECT_KINDS:
+                    self._note(
+                        f"It is not known what brings in {node.name}, so nothing could be "
+                        f"checked about whether that accepts {version}"
+                    )
+                declared = True
+                continue
             if parent.first_party and kind in INDIRECT_KINDS:
                 self._move(parent_id, ident, new.ident, None)
                 if node.ecosystem != "go":
@@ -583,6 +662,7 @@ class Engine:
             name = name.lower()
         if name == node.name:
             raise InvalidChange("Choose a different package to replace it with")
+        self._fill(node.ecosystem)
         version = version or self._best(node.ecosystem, name, None, node.sources)
         if version is None:
             raise InvalidChange(f"{name} has no published version")
@@ -693,6 +773,7 @@ class Engine:
         swap one set of problems for another when a cleaner version exists."""
         node = self.graph.nodes[ident]
         eco = node.ecosystem
+        self._fill(eco)
         out: dict[str, Any] = {"package": node.label, "to": None, "how": None, "reason": None}
         if eco == "maven" and not node.sources & self._poms():
             return out | {"reason": "Changes to Gradle projects cannot be simulated yet"}
@@ -766,6 +847,19 @@ class Engine:
                 fitting = [v for v in fitting if not ranges.breaking(eco, version, v)]
                 version = fitting[-1]
             how = "declared" if direct else "managed" if eco == "maven" else "within_ranges"
+            if direct and eco in _FILLED:
+                own = [
+                    self.graph.edges[(p, ident)][1]
+                    for p in self._parents(ident)
+                    if self.graph.nodes[p].first_party
+                ]
+                allowed = [
+                    v for v in options if all(s is None or ranges.satisfies(eco, v, s) for s in own)
+                ]
+                if allowed:
+                    options, version, how = allowed, allowed[-1], "within_ranges"
+                else:
+                    version = [v for v in options if not ranges.breaking(eco, version, v)][-1]
             if eco in _LIFTED:  # nothing can be forced, so a conflict would be the end of it
                 near = [v for v in options if not ranges.breaking(eco, version, v)][::-1]
                 near = near[:: max(1, len(near) // (_TRIES - 2))]  # over the whole series
@@ -916,8 +1010,8 @@ class Engine:
                 continue
             had = {self.graph.nodes[c].name for c in self._children(old.ident)} if old else set()
             wanted = [r for r in release.requires if not r.conditional or r.name in had]
-            if node.ecosystem == "go":
-                wanted = self._go_needed(node, wanted, old)
+            if node.ecosystem in ("go", "swift"):
+                wanted = self._needed(node, wanted, old)
             self.registry.warm(node.ecosystem, [r.name for r in wanted if _plain(r.spec)])
             for need in wanted:
                 for resolved, previous in self._resolve(node, need):
@@ -933,10 +1027,10 @@ class Engine:
                             ),
                         )
 
-    def _go_needed(self, node: Node, wanted: list[Requires], old: Node | None) -> list[Requires]:
-        """go.mod files also list modules that only tests use. One that the old version
+    def _needed(self, node: Node, wanted: list[Requires], old: Node | None) -> list[Requires]:
+        """go.mod and Package.swift also list what only tests use. One that the old version
         required as well, yet the project does not have, is evidently not needed."""
-        present = {n.name for n in self.graph.nodes.values() if n.ecosystem == "go"}
+        present = {n.name for n in self.graph.nodes.values() if n.ecosystem == node.ecosystem}
         absent = {r.name for r in wanted} - present
         if absent and old is not None and (before := self._release(old)) is not None:
             absent &= {r.name for r in before.requires}
@@ -1104,6 +1198,21 @@ def updated_spec(ecosystem: str, old: str | None, version: str) -> str:
         if old.startswith("~>") and old.partition(",")[0].count(".") > 1:
             return f"~> {bare}"
         return f"~> {major_minor}, >= {bare}"
+    if ecosystem == "swift":
+        parsed = semver.parse(bare)
+        if old.startswith("=") or parsed is None:
+            return f"={bare}"
+        return f">={bare} <{parsed.major + 1}.0.0"
+    if ecosystem == "hex":
+        numbers = bare.partition("-")[0].split(".")
+        if old[:2] in ("==", ">=") and " " not in old[2:].strip():
+            return f"{old[:2]} {bare}"
+        if old.startswith("~>") and old.count(".") > 1 or "-" in bare:
+            return f"~> {bare}"
+        if old[:1].isdigit():
+            return bare
+        # "~> 1.14" keeps to 1.x; the second part asks for the fixed version at least.
+        return f"~> {'.'.join(numbers[:2])} and >= {bare}"
     if ecosystem == "packagist" and "*" in old and old != "*":
         return f"~{bare}"
     if old[:1] in ("^", "~"):

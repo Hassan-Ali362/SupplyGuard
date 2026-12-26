@@ -9,7 +9,10 @@ from dataclasses import asdict, dataclass
 # What-if changes need a client for the registry and its rules for version ranges.
 # Of Java, only Maven projects, and of .NET none with a packages.config: Gradle lockfiles
 # and that format do not say what needs what.
-SIMULATED = ("npm", "pypi", "go", "cargo", "maven", "packagist", "rubygems", "nuget")
+SIMULATED = (
+    *("npm", "pypi", "go", "cargo", "maven", "packagist", "rubygems", "nuget"),
+    *("pub", "hex", "swift"),
+)
 
 
 @dataclass(frozen=True)
