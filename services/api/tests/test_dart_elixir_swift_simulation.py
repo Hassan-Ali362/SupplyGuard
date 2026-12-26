@@ -294,8 +294,10 @@ def _installed(engine: Engine) -> set[str]:
     return {n.label.rpartition("/")[2] for n in engine.graph.registry_packages()}
 
 
-def _patch(engine: Engine, files: dict[str, str]) -> patch.Patch:
-    return patch.build([e.as_dict() for e in engine.edits], files, engine.tools)
+def _patch(
+    engine: Engine, files: dict[str, str], moved: tuple[tuple[str, str], ...] = ()
+) -> patch.Patch:
+    return patch.build([e.as_dict() for e in engine.edits], files, engine.tools, moved)
 
 
 def _changed(out: patch.Patch) -> list[str]:
@@ -326,6 +328,21 @@ def test_dart_fix_moves_what_holds_it_back() -> None:
     assert _installed(engine) == {"client@1.1.0", "http@1.2.0", "path@1.8.0"}
     out = _patch(engine, DART)
     assert _changed(out) == ["-http: ^0.13.1", "+http: ^1.2.0"]
+    out = _patch(engine, DART, (("pub", "path"), ("pub", "packages"), ("pub", "gone")))
+    assert out.commands == ["dart pub upgrade http client path"]
+
+
+def test_an_older_version_than_the_newest_is_pointed_out() -> None:
+    engine = _engine("pub", DART)
+    engine.upgrade(_ident(engine.graph, "http"), "0.13.6")
+    assert not any("installs the newest" in note for note in engine.uncertain)
+    engine = _engine("pub", DART)
+    engine.registry._pub("http")["0.13.9"] = {"version": "0.13.9", "pubspec": {}}
+    engine.upgrade(_ident(engine.graph, "http"), "0.13.6")
+    assert (
+        "Dart installs the newest version that fits, for http up to 0.13.9. To get 0.13.6, ask "
+        "for exactly that version in pubspec.yaml" in engine.uncertain
+    )
 
 
 def test_the_result_looks_like_a_scan_of_the_new_lockfile() -> None:
@@ -365,7 +382,10 @@ def test_elixir_fix_edits_the_range() -> None:
         '-{:plug, "~> 1.12.0", only: [:dev, :test]}, # keep',
         '+{:plug, "~> 1.14.2", only: [:dev, :test]}, # keep',
     ]
-    assert out.commands == ["mix deps.update plug"]
+    assert out.commands == ["mix deps.unlock plug", "mix deps.get"]
+    # What follows is unlocked as well, or Mix would keep it; what is not locked is left out.
+    out = _patch(engine, ELIXIR, (("hex", "mime"), ("hex", "new"), ("pub", "crypto")))
+    assert out.commands == ["mix deps.unlock plug mime", "mix deps.get"]
 
 
 def test_swift_fixes() -> None:
@@ -373,6 +393,9 @@ def test_swift_fixes() -> None:
     fixed = engine.fix(_ident(engine.graph, "nio"), lambda v: v == "2.0.0")
     assert (fixed["to"], fixed["how"]) == ("2.6.0", "within_ranges")
     assert _patch(engine, IOS).commands == ["swift package update nio"]
+    # Swift reports success and changes nothing unless what has to follow is named as well.
+    moved = (("swift", "github.com/org/nio"), ("swift", "github.com/org/web"), ("swift", "x.org/a"))
+    assert _patch(engine, IOS, moved).commands == ["swift package update nio web"]
 
     engine = _engine("swift", IOS)
     engine.upgrade(_ident(engine.graph, "web"), "4.1.0")
@@ -479,7 +502,8 @@ def test_simulation_end_to_end(
     diff = client.get(f"{base}/patch").json()
     assert diff["files"] == ["elixir/mix.exs"] and diff["manual"] == []
     assert sorted(diff["commands"]) == [
-        "dart pub upgrade http  # in dart", "mix deps.update plug  # in elixir",
+        "dart pub upgrade http  # in dart", "mix deps.get  # in elixir",
+        "mix deps.unlock plug  # in elixir",
         "swift package update nio  # in ios",
     ]  # fmt: skip
 
@@ -489,3 +513,14 @@ def test_short_versions_in_swift_advisories() -> None:
     for version, hit in (("1.19.9", True), ("1.20.0", False)):
         match = advisories.match(record, "SwiftURL", "github.com/org/nio", version)
         assert match.confirmed is hit
+
+
+def test_swift_can_pin_an_older_version_afterwards() -> None:
+    engine = _engine("swift", IOS)
+    versions = engine.registry.listing("swift", "github.com/org/nio").versions
+    engine.upgrade(_ident(engine.graph, "nio"), "2.5.1")
+    assert versions[-1] != "2.5.1"
+    assert any(
+        note.endswith("run swift package resolve nio --version 2.5.1 after the update")
+        for note in engine.uncertain
+    )

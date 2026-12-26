@@ -22,6 +22,7 @@ from packaging.utils import canonicalize_name
 from supplyguard.deps.golang import parse_go_mod
 from supplyguard.deps.model import LockfileError
 from supplyguard.deps.nuget import PROJECT_FILES, SHARED
+from supplyguard.deps.others import swift_name
 from supplyguard.simulation import ranges
 from supplyguard.simulation.declared import beside, edit, uses_flutter
 from supplyguard.simulation.engine import updated_spec
@@ -34,7 +35,12 @@ _NPM_SECTIONS = ("dependencies", "devDependencies", "optionalDependencies", "pee
 _PNPM_SETTINGS = "pnpm-workspace.yaml"
 _COMPOSER_SECTIONS = ("require", "require-dev")
 _SOLUTIONS = (".sln", ".slnx")
-_LOCKED_GEM = re.compile(r"^ {4}([\w.-]+) \(", re.MULTILINE)
+_LOCKED = {  # the names in lockfiles whose tools need all moving packages in one command
+    "bundler": re.compile(r"^ {4}([\w.-]+) \(", re.MULTILINE),
+    "pub": re.compile(r"^ {2}(\w+):\s*$", re.MULTILINE),
+    "mix": re.compile(r'^\s*"(\w+)":', re.MULTILINE),
+    "swiftpm": re.compile(r'"(?:location|repositoryURL)"\s*:\s*"([^"]+)"'),
+}
 _SAFE_VERSION = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.+!_-]*$")
 _REQUIREMENTS = re.compile(r"(^|/)[^/]*requirements[^/]*\.(txt|in)$|(^|/)requirements/[^/]+\.txt$")
 
@@ -60,6 +66,7 @@ def wanted(path: str) -> bool:
         or name == _PNPM_SETTINGS
         or name == "yarn.lock"  # says which Yarn it belongs to
         or name == "Gemfile.lock"  # and this one, which gems a command may name
+        or name in ("pubspec.lock", "mix.lock", "Package.resolved")
         or name == "Cargo.lock"  # and whether it still fits the manifests
         or reads(path)
         or name.lower().endswith((*PROJECT_FILES, *_SOLUTIONS))
@@ -569,9 +576,9 @@ _REFRESH_ONE = {
     "cargo": "cargo update -p {name}@{line} --precise {version}",
     "go": "go get {name}@{version}",
     "composer": "composer update {name}:{version}",
-    "bundler": "bundle update {name} --conservative",
+    "bundler": "bundle update {name} --conservative",  # `build` writes these four
     "pub": "dart pub upgrade {name}",
-    "mix": "mix deps.update {name}",
+    "mix": "mix deps.unlock {name}",
     "swiftpm": "swift package update {name}",
 }
 
@@ -652,6 +659,13 @@ def _directory(lockfile: str) -> str:
     return directory if plain else "the project's directory"
 
 
+def _solution(path: str, files: dict[str, str]) -> str | None:
+    """The topmost solution in a directory at or above `path`."""
+    solutions = [p for p in sorted(files) if p.lower().endswith(_SOLUTIONS)]
+    above = [p for p in solutions if "/" not in p or path.startswith(f"{posixpath.dirname(p)}/")]
+    return min(above, key=lambda p: len(posixpath.dirname(p)), default=None)
+
+
 def _there(line: str, lockfile: str) -> str:
     directory = _directory(lockfile)
     return f"{line}  # in {directory}" if directory else line
@@ -680,27 +694,22 @@ def build(
     edits: list[dict[str, Any]],
     files: dict[str, str],
     tools: dict[str, str],
-    gems: Iterable[str] = (),
+    moved: Iterable[tuple[str, str]] = (),
 ) -> Patch:
-    """`gems` are all that the simulation moves, also those that only follow another one."""
+    """`moved` has the ecosystem and name of every package that the simulation moves, also of
+    those that only follow another one."""
     patch = Patch()
     edited = dict(files)
     commands: dict[str, None] = {}
     composer: dict[str, dict[str, None]] = {}  # directory -> changed packages
     locks: dict[str, dict[str, None]] = {}  # the same for Gradle
-    bundler: dict[str, dict[str, None]] = {}  # and for Bundler, by lockfile
+    together: dict[tuple[str, str], dict[str, None]] = {}  # and by tool and lockfile
     classic: dict[str, dict[str, None]] = {}  # and for lockfiles of Yarn 1
     rewritten: set[str] = set()  # Gradle lockfiles that lose packages
 
     def command(tool: str, lockfile: str, template: str, change: dict[str, Any]) -> None:
         directory = _directory(lockfile)
         names = [change["name"], change.get("new_name")]
-        if tool == "swiftpm":
-            names = [str(n).rpartition("/")[2] for n in names if n]
-        if tool == "pub" and uses_flutter(
-            files.get(posixpath.join(posixpath.dirname(lockfile), "pubspec.yaml"), "")
-        ):
-            template = template.replace("dart pub", "flutter pub")
         name = " ".join(n for n in names if n)
         if tool == "composer":
             # Composer refuses to update some packages while others no longer match the lock or
@@ -709,11 +718,12 @@ def build(
                 name = f"{name}:{change['version']}"
             composer.setdefault(directory, {}).update(dict.fromkeys(name.split()))
             return
-        if tool == "bundler":
+        if tool in _LOCKED:
             # `bundle install` keeps locked versions that a changed gem no longer accepts, and
-            # `bundle update` refuses gems that are not locked yet.
-            locked = change["action"] not in ("remove", "replace")
-            bundler.setdefault(lockfile, {}).update({change["name"]: None} if locked else {})
+            # `bundle update` refuses gems that are not locked yet. Mix has to forget them too.
+            stays = tool == "mix" or change["action"] not in ("remove", "replace")
+            names_there = together.setdefault((tool, lockfile), {})
+            names_there.update({change["name"]: None} if stays else {})
             return
         version = change.get("version")
         line = _crate_line(version) if tool == "cargo" and version else ""
@@ -752,6 +762,11 @@ def build(
         if safe and change["lockfile"].endswith("packages.config"):
             # The project file repeats the versions, with paths that only NuGet knows.
             if change["action"] == "set":
+                # `nuget update` works on the unpacked packages and stops if they are missing.
+                if top := _solution(change["lockfile"], files):
+                    commands[_there("nuget restore", top)] = None
+                else:
+                    patch.manual.append("Run nuget restore for the solution before the updates")
                 template = "nuget update packages.config -Id {name} -Version {version}"
                 command(tool, change["lockfile"], template, change)
             else:
@@ -820,9 +835,7 @@ def build(
             if tool == "nuget":
                 locked = posixpath.basename(where) == "packages.lock.json"
                 template += " --force-evaluate" if locked else ""
-                tops = (posixpath.dirname(p) for p in files if p.lower().endswith(_SOLUTIONS))
-                above = [t for t in tops if not t or where.startswith(f"{t}/")]
-                where = posixpath.join(min(above, key=len), "x") if above else where
+                where = _solution(where, files) or where
             command(tool, where, template, change)
             if tool == "cargo" and change["action"] != "remove":
                 # The manifest only sets a minimum, so Cargo would take the newest that fits.
@@ -837,11 +850,30 @@ def build(
     for directory, names in composer.items():
         line = _REFRESH["composer"].format(name=" ".join(names))
         commands[f"{line}  # in {directory}" if directory else line] = None
-    for lockfile, names in bundler.items():
-        # --conservative keeps every gem that is not named, also one that has to follow another.
-        locked = set(_LOCKED_GEM.findall(files.get(lockfile, "")))
-        names |= {g: None for g in gems if names and g in locked and valid_name("rubygems", g)}
-        line = f"bundle update {' '.join(names)} --conservative" if names else _REFRESH["bundler"]
+    followers = list(moved)
+    for (tool, lockfile), names in together.items():
+        # A package that has to follow another one would stay where it is unless it is named.
+        eco = {"bundler": "rubygems", "mix": "hex", "swiftpm": "swift"}.get(tool, tool)
+        locked = set(_LOCKED[tool].findall(files.get(lockfile, "")))
+        if tool == "swiftpm":
+            locked = {swift_name(url) for url in locked}
+        also = [n for e, n in followers if e == eco and n in locked and valid_name(eco, n)]
+        listed = " ".join(names | dict.fromkeys(also)) if names else ""
+        if tool == "mix":
+            # `mix deps.update` moves neighbours as well, and knows no indirect package before
+            # everything is downloaded.
+            commands[_there(f"mix deps.unlock {listed}", lockfile)] = None
+            line = _REFRESH[tool]
+        elif tool == "swiftpm":
+            # It says nothing and changes nothing if a package that has to follow is missing.
+            line = f"swift package update {' '.join(n.rpartition('/')[2] for n in listed.split())}"
+        elif tool == "pub":
+            line = f"dart pub upgrade {listed}" if listed else _REFRESH[tool]
+            beside_it = posixpath.join(posixpath.dirname(lockfile), "pubspec.yaml")
+            if uses_flutter(files.get(beside_it, "")):
+                line = line.replace("dart", "flutter", 1)
+        else:
+            line = f"bundle update {listed} --conservative" if listed else _REFRESH[tool]
         commands[_there(line, lockfile)] = None
     for lockfile, names in locks.items():
         # Only the named packages, so that ranges do not move others as well.
@@ -858,7 +890,10 @@ def build(
     # Whole-lockfile refreshes first, then single packages.
     patch.commands = sorted(
         commands,
-        key=lambda c: _ALL not in c and not any(c.startswith(r) for r in _REFRESH.values()),
+        key=lambda c: (
+            not c.startswith(("mix deps.unlock", "nuget restore"))
+            and (1 if _ALL in c or c.startswith(tuple(_REFRESH.values())) else 2)
+        ),
     )
     patch.manual = list(dict.fromkeys(patch.manual))
     return patch

@@ -67,7 +67,14 @@ def test_update_raises_and_adds() -> None:
     assert _installed(engine) == {"Web@2.0.0", "Core@2.0.0", "New@1.0.0", "Core@1.0.0"}
     out = _patch(engine, files)
     assert out.commands == ["nuget update packages.config -Id Web -Version 2.0.0  # in a"]
-    assert out.diff == "" and out.manual == []
+    assert out.diff == "" and out.manual == [
+        "Run nuget restore for the solution before the updates"
+    ]
+    # `nuget update` needs the unpacked packages, which a fresh copy of the code does not have.
+    out = _patch(engine, files | {"All.sln": "", "a/Web.sln": "", "ab/Other.sln": ""})
+    assert out.commands[0] == "nuget restore" and out.manual == []
+    out = _patch(engine, files | {"a/Web.sln": "", "ab/Other.sln": ""})
+    assert out.commands[0] == "nuget restore  # in a"
 
 
 def test_what_does_not_fit_is_said() -> None:

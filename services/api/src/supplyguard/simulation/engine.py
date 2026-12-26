@@ -37,6 +37,11 @@ if TYPE_CHECKING:
 _FLAT = {"pypi", "go", "packagist", "rubygems", "pub", "hex", "swift"}
 # What the project asks for, and for Dart and Swift what packages need, is not in the lockfile.
 _FILLED = {"pub", "hex", "swift"}
+_NEWEST = {
+    "pub": ("Dart", "ask for exactly that version in pubspec.yaml"),
+    "hex": ("Mix", "ask for exactly that version in mix.exs"),
+    "swift": ("Swift", "run swift package resolve {name} --version {version} after the update"),
+}
 # Nothing can be forced here, so a fix may need a newer release of what asks for a package.
 _LIFTED = {"packagist", "rubygems", *_FILLED}
 _TRIES = 8  # versions tried before a fix is given up
@@ -835,7 +840,23 @@ class Engine:
             self._lock_edit("refresh", node, version, None)
         if created:
             self._expand(new, node)
+        self._note_newest(new)
         return new.ident
+
+    def _note_newest(self, node: Node) -> None:
+        """The commands of these tools do not take a version."""
+        tool, how = _NEWEST.get(node.ecosystem, ("", ""))
+        if not tool or node.ident not in self.graph.nodes:
+            return
+        newest = self._agreed(node, None, node.sources)
+        if newest and ranges.order_key(node.ecosystem, newest) > ranges.order_key(
+            node.ecosystem, node.version
+        ):
+            how = how.format(name=node.name.rpartition("/")[2], version=node.version)
+            self._note(
+                f"{tool} installs the newest version that fits, for {node.name} up to {newest}. "
+                f"To get {node.version}, {how}"
+            )
 
     def replace(self, ident: Ident, name: str, version: str | None) -> Ident:
         node = self.graph.nodes[ident]

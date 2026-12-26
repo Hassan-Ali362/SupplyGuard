@@ -196,6 +196,12 @@ The commands that go with it follow what the package managers were found to do:
 * `go mod tidy` adds a removed module again, in its newest version, while the code still imports it.
   It also removes modules that a new version no longer needs. `go.mod` does not show which those are,
   so the simulation keeps them and names the candidates.
+* Dart, Mix and Swift also get one command that names every package that moves. Swift otherwise
+  reports success and changes nothing when another package has to follow, and Dart settles for an
+  older version. For Mix that is `mix deps.unlock` and `mix deps.get`, because `mix deps.update`
+  does not know indirect packages in a fresh checkout and moves neighbours too. All three install
+  the newest version that fits; if a simulation chose an older one, it says how to get that.
+* `nuget update` stops if the packages are not unpacked yet, so `nuget restore` comes first.
 
 ## AI analyst
 

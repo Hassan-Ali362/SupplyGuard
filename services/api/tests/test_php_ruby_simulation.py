@@ -269,7 +269,7 @@ def test_gems_with_equal_versions_move_with_what_needs_them(
         [e.as_dict() for e in engine.edits],
         {"Gemfile": RAILS_GEMFILE, "Gemfile.lock": RAILS_LOCK},
         engine.tools,
-        ["pack", "view", "rails", "not-locked"],
+        [("rubygems", n) for n in ("pack", "view", "rails", "not-locked")] + [("npm", "rack")],
     )
     assert built.commands == ["bundle update rails rack pack view --conservative"]
 
