@@ -4,7 +4,7 @@ A software supply chain security analyzer. It ingests a repository (ZIP upload o
 GitHub URL), takes an immutable snapshot of it, and analyses what the software is built
 from and what that exposes it to.
 
-> **Status: all planned phases (0–9) done.** Ingestion, scan orchestration, authentication and tenant
+> **Status: all planned phases (0–11) done.** Ingestion, scan orchestration, authentication and tenant
 > isolation, and **dependency analysis against OSV.dev** for JavaScript, Python, Java, .NET, Go,
 > Rust, PHP, Ruby, Dart, Elixir and Swift work end to end. No finding is
 > ever shown that a real advisory source did not produce. See [Roadmap](#roadmap).
@@ -12,9 +12,9 @@ from and what that exposes it to.
 ## Demo
 
 A real scan of [OWASP NodeGoat](https://github.com/OWASP/NodeGoat), a public project that is
-vulnerable on purpose (25 December 2026; waiting times are shortened):
+vulnerable on purpose (26 December 2026; waiting times are shortened):
 
-![Importing a repository, the finished scan, the attack graph, a finding and a what-if simulation](docs/images/demo.gif)
+![Importing a repository, the finished scan, the attack graph, a finding, a what-if simulation and its patch](docs/images/demo.gif)
 
 <details>
 <summary>Screenshots</summary>
@@ -37,7 +37,12 @@ vulnerable on purpose (25 December 2026; waiting times are shortened):
 
 **What-if simulation**: predicted effect of fixing every critical and high finding.
 
-![Predicted risk score falling from 100 to 74](docs/images/what-if.png)
+![Predicted risk score falling from 100 to 62](docs/images/what-if.png)
+
+**The patch**: the changes behind that prediction, to review and apply yourself. SupplyGuard never
+changes the repository.
+
+![Suggested changes to package.json, with a download button](docs/images/patch.png)
 
 **Light mode**: dark is the default; the user menu switches to light or follows the system.
 
