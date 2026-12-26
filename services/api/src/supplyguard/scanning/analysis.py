@@ -91,7 +91,7 @@ class Project:
         return [t for p in paths if (t := self.read(p)) is not None]
 
 
-def _pom_fetcher(registry: Registry):  # noqa: ANN202
+def pom_fetcher(registry: Registry):  # noqa: ANN202
     deadline = time.monotonic() + _POM_SECONDS
 
     def fetch(group: str, artifact: str, version: str) -> str:
@@ -435,7 +435,7 @@ def _analyse_dependencies(
 
     poms = [m.path for m in lockfiles if m.tool == "maven" and not _TEST_DATA.search(m.path)]
     if poms:
-        project.maven = MavenResolver(poms, project.read, _pom_fetcher(registry))
+        project.maven = MavenResolver(poms, project.read, pom_fetcher(registry))
 
     graphs: list[LockGraph] = []
     report: list[dict[str, Any]] = []

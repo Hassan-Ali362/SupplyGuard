@@ -21,6 +21,7 @@ from packaging.utils import canonicalize_name
 from supplyguard.deps.golang import parse_go_mod
 from supplyguard.deps.model import LockfileError
 from supplyguard.simulation.engine import updated_spec
+from supplyguard.simulation.pom import edit_pom
 from supplyguard.simulation.registry import valid_name
 
 _NPM_SECTIONS = ("dependencies", "devDependencies", "optionalDependencies", "peerDependencies")
@@ -42,9 +43,7 @@ class _CannotEdit(Exception):
 
 def wanted(path: str) -> bool:
     name = posixpath.basename(path)
-    return name in ("package.json", "pyproject.toml", "Pipfile", "Cargo.toml", "go.mod") or bool(
-        _REQUIREMENTS.search(path)
-    )
+    return name in {*_MANIFESTS.values()} or bool(_REQUIREMENTS.search(path))
 
 
 # -- package.json ----------------------------------------------------------------------
@@ -373,6 +372,7 @@ _MANIFESTS = {
     "pipenv": "Pipfile",
     "cargo": "Cargo.toml",
     "go": "go.mod",
+    "maven": "pom.xml",
 }
 _REFRESH = {
     "npm": "npm install",
@@ -385,6 +385,7 @@ _REFRESH = {
     "pipenv": "pipenv lock",
     "go": "go mod tidy",
     "cargo": "cargo update --workspace",
+    "maven": "mvn verify",
 }
 _REFRESH_ONE = {
     "npm": "npm update {name}",
@@ -417,7 +418,7 @@ def _project_name(path: str, text: str) -> str | None:
 
 def _manifest_path(change: dict[str, Any], tool: str, files: dict[str, str]) -> str | None:
     lockfile = change["lockfile"]
-    if tool == "pip":
+    if tool in ("pip", "maven"):
         return lockfile
     manifest = _MANIFESTS.get(tool)
     if manifest is None:
@@ -451,6 +452,8 @@ def _editor(path: str, tool: str) -> Callable[[str, dict[str, Any]], str]:
         return lambda text, change: _pyproject_edit(text, change, tool)
     if name in ("Cargo.toml", "Pipfile"):
         return _toml_table
+    if name == "pom.xml":
+        return edit_pom
     return _go_edit if name == "go.mod" else _requirements_edit
 
 
@@ -459,6 +462,7 @@ def _describe(change: dict[str, Any], path: str | None) -> str:
     name, version = change["name"], change.get("version")
     return {
         "remove": f"Remove {name} from {where}",
+        "exclude": f"Exclude {name} from {change.get('entry')} in {where}",
         "replace": f"Replace {name} with {change.get('new_name')} {version} in {where}",
         "override": f"Force {name} to {version}"
         + (f" where {change['old_spec']} is asked for" if change.get("old_spec") else "")
@@ -479,7 +483,8 @@ def build(edits: list[dict[str, Any]], files: dict[str, str], tools: dict[str, s
         line = template.format(name=change["name"], version=change.get("version"))
         commands[f"{line}  # in {directory}" if directory else line] = None
 
-    ordered = sorted(edits, key=lambda e: e["action"] == "override")
+    # Maven's were tried one after the other, and a later one may build on an override.
+    ordered = sorted(edits, key=lambda e: e["action"] == "override" and e["ecosystem"] != "maven")
     for change in ordered:
         tool = tools.get(change["lockfile"], "")
         target = change.get("new_name") or change["name"]
@@ -504,7 +509,12 @@ def build(edits: list[dict[str, Any]], files: dict[str, str], tools: dict[str, s
             patch.manual.append(_describe(change, path))
             continue
         if tool in _REFRESH:
-            command(tool, change["lockfile"], _REFRESH[tool], change)
+            where = change["lockfile"]
+            if tool == "maven":  # one build at the top covers the modules below it
+                tops = (p for p in files if posixpath.basename(p) == "pom.xml")
+                above = [p for p in tops if where.startswith(p.removesuffix("pom.xml"))]
+                where = min(above, key=len)
+            command(tool, where, _REFRESH[tool], change)
 
     chunks = []
     for path in sorted(files):

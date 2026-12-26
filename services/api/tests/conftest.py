@@ -150,6 +150,12 @@ class FakePackages:
         if self.answer is not None:
             return self.answer
         path = request.url.path
+        if request.url.host == "repo1.maven.org" and path.endswith("/maven-metadata.xml"):
+            *group, artifact, _ = path.removeprefix("/maven2/").split("/")
+            name = f"{'.'.join(group)}:{artifact}:"
+            found = [key.removeprefix(name) for key in self.poms if key.startswith(name)]
+            text = "".join(f"<version>{v}</version>" for v in found)
+            return httpx.Response(200 if found else 404, text=f"<metadata>{text}</metadata>")
         if request.url.host == "repo1.maven.org":
             *group, artifact, version, _ = path.removeprefix("/maven2/").split("/")
             pom = self.poms.get(f"{'.'.join(group)}:{artifact}:{version}")

@@ -1,6 +1,7 @@
 """Runs a stored simulation: apply the changes to a copy of the graph, look up the
 vulnerabilities of packages that are new, and score both sides with the same rules."""
 
+import posixpath
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
@@ -12,8 +13,11 @@ from celery.exceptions import SoftTimeLimitExceeded
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
+from supplyguard.config import get_settings
 from supplyguard.db import session_scope
 from supplyguard.deps.graph import Ident, Node, ScanGraph
+from supplyguard.ingestion import IngestionError
+from supplyguard.ingestion.zip_safety import Limits, read_texts
 from supplyguard.intel import advisories
 from supplyguard.intel.osv import OSV_ECOSYSTEMS, OsvClient, OsvUnavailable
 from supplyguard.licensing import decide
@@ -27,18 +31,21 @@ from supplyguard.models import (
     Scan,
     Simulation,
 )
-from supplyguard.scanning.analysis import load_advisories, match_package
+from supplyguard.scanning.analysis import load_advisories, match_package, pom_fetcher
 from supplyguard.scoring import risk
 from supplyguard.security.ratelimit import get_redis
 from supplyguard.simulation import ranges
 from supplyguard.simulation.engine import Engine, InvalidChange
+from supplyguard.simulation.java import JavaProject, review
 from supplyguard.simulation.registry import PackageNotFound, Registry, RegistryUnavailable
+from supplyguard.storage import get_storage
 
 Key = tuple[str, str, str]  # ecosystem, name, version
 MAX_LISTED = 300
 MAX_GRAPH_NODES = 200
 MAX_LICENSE_LOOKUPS = 40
 _SECONDS_FOR_FIXES = 120
+_POM_REQUESTS = 5000  # a Maven tree takes several small files per package
 
 
 @dataclass(frozen=True)
@@ -440,7 +447,25 @@ def _diff_graph(
     return {"nodes": nodes, "edges": edges, "truncated": truncated}
 
 
+def _severe(graph: ScanGraph, known: dict[Key, list[Known]]) -> dict[Ident, list[Known]]:
+    out = {}
+    for ident, node in graph.nodes.items():
+        found = known.get((node.ecosystem, node.name, node.version), [])
+        if not node.is_local and any(
+            k.malicious or k.severity in ("critical", "high") for k in found
+        ):
+            out[ident] = found
+    return out
+
+
+def _records(db: Session, known: dict[Key, list[Known]]) -> dict[str, dict[str, Any]]:
+    wanted = {k.advisory_id for found in known.values() for k in found}
+    rows = db.execute(select(Advisory.id, Advisory.raw).where(Advisory.id.in_(wanted)))
+    return {advisory_id: raw for advisory_id, raw in rows}
+
+
 def _apply(
+    db: Session,
     engine: Engine,
     changes: list[dict[str, Any]],
     ids: dict[uuid.UUID, Ident],
@@ -451,7 +476,7 @@ def _apply(
     for change in changes:
         if change["type"] == "fix_severe":
             with OsvClient(cache=get_redis()) as osv:
-                outcomes += _fix_severe(engine, known, records, osv)
+                outcomes += _fix_severe(db, engine, known, records, osv)
             engine.finish()
             continue
         ident = ids.get(uuid.UUID(change["dependency_id"]))
@@ -468,21 +493,25 @@ def _apply(
 
 
 def _fix_severe(
+    db: Session,
     engine: Engine,
     known: dict[Key, list[Known]],
     records: dict[str, dict[str, Any]],
     osv: OsvClient,
 ) -> list[dict[str, Any]]:
-    targets = []
-    for ident, node in engine.graph.nodes.items():
-        found = known.get((node.ecosystem, node.name, node.version), [])
-        if not node.is_local and any(
-            k.malicious or k.severity in ("critical", "high") for k in found
-        ):
-            targets.append((node.depth if node.depth is not None else 999, ident, found))
-    outcomes = []
     deadline = time.monotonic() + _SECONDS_FOR_FIXES
-    for _, ident, found in sorted(targets, key=lambda t: (t[0], t[1])):
+    outcomes = engine.update_parents(set(_severe(engine.graph, known)))
+    if outcomes:
+        # The versions that came with a new parent may have advisories of their own.
+        engine.finish()
+        fresh, _ = _look_up(db, [k for k in _packages(engine.graph) if k not in known])
+        known = known | fresh
+        records = _records(db, known)
+    targets = [
+        (depth if (depth := engine.graph.nodes[ident].depth) is not None else 999, ident, found)
+        for ident, found in _severe(engine.graph, known).items()
+    ]
+    for _, ident, _ in sorted(targets, key=lambda t: (t[0], t[1])):
         engine.finish()
         name, version, ecosystem = ident[0], ident[1], ident[4]
         blank = {"package": f"{name}@{version}", "to": None, "how": None, "reason": None}
@@ -492,14 +521,22 @@ def _fix_severe(
         if time.monotonic() > deadline:
             outcomes.append(blank | {"reason": "Not tried: the simulation ran out of time"})
             continue
+
         # Every advisory of the package counts, so a fix does not settle for a version
         # that still has a lesser one. One we cannot evaluate also rules a version out.
-        ours = [records[k.advisory_id] for k in found if k.advisory_id in records]
-
-        def affected(candidate: str, ours=ours, eco=ecosystem, name=name) -> bool:  # noqa: ANN001
+        def affected(
+            candidate: str,
+            name: str = name,
+            version: str = version,
+            eco: str = ecosystem,
+        ) -> bool:
             return any(
-                advisories.match(r, OSV_ECOSYSTEMS[eco], name, candidate).confirmed is not False
-                for r in ours
+                advisories.match(
+                    records[k.advisory_id], OSV_ECOSYSTEMS[eco], name, candidate
+                ).confirmed
+                is not False
+                for k in known.get((eco, name, version), ())
+                if k.advisory_id in records
             )
 
         def others_found(versions: list[str], eco=ecosystem, name=name) -> dict[str, int]:  # noqa: ANN001
@@ -510,25 +547,48 @@ def _fix_severe(
     return outcomes
 
 
+def _open_java(scan: Scan, summary: dict[str, Any], registry: Registry) -> JavaProject:
+    """The Maven projects of a scan, from the stored source."""
+    storage = get_storage()
+    if not scan.archive_key or not storage.exists(scan.archive_key):
+        raise InvalidChange("The scanned source, which Java changes need, is no longer stored")
+    try:
+        files = read_texts(
+            storage.local_path(scan.archive_key),
+            Limits.from_settings(get_settings()),
+            lambda path: posixpath.basename(path) == "pom.xml",
+        )
+    except IngestionError as exc:
+        raise InvalidChange("The scanned source could not be read") from exc
+    status = {
+        f["path"]: f["status"]
+        for f in (summary.get("dependencies") or {}).get("lockfiles", [])
+        if f.get("tool") == "maven"
+    }
+    registry.budget += _POM_REQUESTS
+    return JavaProject(
+        {path: text for path, text in files.items() if status.get(path, "ignored") != "ignored"},
+        [path for path, state in status.items() if state == "parsed"],
+        pom_fetcher(registry),
+    )
+
+
 def simulate(db: Session, sim: Simulation, registry: Registry) -> dict[str, Any]:
     scan = db.get_one(Scan, sim.scan_id)
     summary = scan.summary or {}
     before, ids = load_graph(db, scan.id)
     known = _baseline(db, scan.id)
-    advisory_ids = {k.advisory_id for ks in known.values() for k in ks}
-    records = {
-        i: raw
-        for i, raw in db.execute(
-            select(Advisory.id, Advisory.raw).where(Advisory.id.in_(advisory_ids))
-        )
-    }
+    records = _records(db, known)
     tools = {
         f["path"]: f.get("tool", "")
         for f in (summary.get("dependencies") or {}).get("lockfiles", [])
     }
-    engine = Engine(_copy(before), registry, tools)
-    outcomes = _apply(engine, sim.changes, ids, known, records)
+    engine = Engine(
+        _copy(before), registry, tools, open_java=lambda: _open_java(scan, summary, registry)
+    )
+    outcomes = _apply(db, engine, sim.changes, ids, known, records)
     after = engine.finish()
+    engine.conflicts += review(before, after)
 
     had = _packages(before)
     fresh = [key for key in _packages(after) if key not in had]

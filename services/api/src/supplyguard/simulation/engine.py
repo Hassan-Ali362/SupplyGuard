@@ -5,10 +5,11 @@ usually would. The result is a prediction: only running the package manager give
 real lockfile. Everything that could not be determined is recorded, never assumed away.
 """
 
+import contextlib
 from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from supplyguard.deps.graph import INDIRECT_KINDS, Ident, Node, ScanGraph
 from supplyguard.simulation import ranges
@@ -20,6 +21,9 @@ from supplyguard.simulation.registry import (
     Release,
     Requires,
 )
+
+if TYPE_CHECKING:
+    from supplyguard.simulation.java import JavaProject
 
 # One version of a package per project; npm can install several side by side, and Cargo
 # can do so for incompatible versions.
@@ -38,7 +42,8 @@ class InvalidChange(Exception):
 class ManifestEdit:
     """A change the developer would make to one of the project's own files."""
 
-    action: str  # set | remove | replace | override | refresh (lockfile only)
+    # set | remove | replace | override | refresh (lockfile only) | exclude (Maven only)
+    action: str
     ecosystem: str
     project: str  # name of the project or workspace member
     lockfile: str
@@ -47,6 +52,10 @@ class ManifestEdit:
     version: str | None = None
     new_name: str | None = None
     kind: str = "prod"
+    # Maven only, where `lockfile` is the pom.xml to edit: dependencies, managed or
+    # property:<name>, and the package's name as written there, variables included.
+    place: str | None = None
+    entry: str | None = None
 
     def as_dict(self) -> dict[str, Any]:
         return self.__dict__.copy()
@@ -68,11 +77,15 @@ class Engine:
     graph: ScanGraph
     registry: Registry
     tools: dict[str, str]  # lockfile -> tool
+    # Reads the project's POM files when the first Maven package is changed.
+    open_java: "Callable[[], JavaProject] | None" = None
     edits: list[ManifestEdit] = field(default_factory=list)
     conflicts: list[Conflict] = field(default_factory=list)
     uncertain: list[str] = field(default_factory=list)
     added: set[Ident] = field(default_factory=set)
     _reachable: set[Ident] = field(default_factory=set)
+    _java: "JavaProject | None" = None
+    _java_error: str | None = None
 
     def __post_init__(self) -> None:
         self._reachable = {i for i, n in self.graph.nodes.items() if n.depth is not None}
@@ -169,10 +182,159 @@ class Engine:
         for edge in [e for e in self.graph.edges if ident in e]:
             del self.graph.edges[edge]
 
+    # -- Maven -------------------------------------------------------------------------
+
+    def _poms(self) -> set[str]:
+        return {path for path, tool in self.tools.items() if tool == "maven"}
+
+    def _open_java(self, node: Node) -> "JavaProject":
+        if self.open_java is None or not node.sources & self._poms():
+            raise InvalidChange("Changes to Gradle projects cannot be simulated yet")
+        if self._java_error:
+            raise InvalidChange(self._java_error)
+        if self._java is None:
+            try:
+                java = self.open_java()
+            except InvalidChange as exc:
+                self._java_error = str(exc)
+                raise
+            if self._maven_part(self.graph) != self._maven_part(java.merged()):
+                self._java_error = (
+                    "The Java packages can no longer be worked out the way this scan did; "
+                    "scan the repository again"
+                )
+                raise InvalidChange(self._java_error)
+            self._java = java
+        return self._java
+
+    def _maven_part(self, graph: ScanGraph) -> tuple[set[Ident], set[tuple[Ident, Ident]]]:
+        poms = self._poms()
+        part = {i for i, n in graph.nodes.items() if n.ecosystem == "maven" and n.sources & poms}
+        return part, {(parent, child) for parent, child in graph.edges if parent in part}
+
+    def _rebuild_java(self, java: "JavaProject", edits: list[ManifestEdit]) -> None:
+        """Puts the newly resolved packages in the place of the old ones. Those from Gradle
+        lockfiles stay."""
+        for edit in edits:
+            edit.project = self._root_name(edit.lockfile)
+        self.edits += edits
+        poms, graph, resolved = self._poms(), self.graph, java.merged()
+        for pair in list(graph.edges):
+            parent = pair[0]
+            if parent[4] == "maven" and not (parent[2] and parent[1] not in poms):
+                del graph.edges[pair]
+        known = set(graph.nodes)
+        for node in [n for n in graph.nodes.values() if n.ecosystem == "maven"]:
+            node.sources -= poms
+        for ident, node in resolved.nodes.items():
+            graph.nodes.setdefault(ident, node).sources |= node.sources
+        graph.edges |= resolved.edges
+        for ident in [i for i, n in graph.nodes.items() if i[4] == "maven" and not n.sources]:
+            self._drop(ident)
+        self.added |= graph.nodes.keys() - known
+        for path, lock in java.graphs.items():
+            for gap in {*lock.gaps, *lock.unpinned} - java.known_gaps:
+                self._note(f"{path}: {gap} was not found on Maven Central")
+
+    def update_parents(self, affected: set[Ident]) -> list[dict[str, Any]]:
+        """Maven: move parents and version lists that set the version of an affected package
+        to their newest compatible release. Its authors tested those versions together."""
+        poms, out = self._poms(), []
+        ours = [n for i, n in self.graph.nodes.items() if i in affected and n.sources & poms]
+        if not ours:
+            return []
+        try:
+            java = self._open_java(ours[0])
+        except InvalidChange:
+            return []  # each package's own fix says why
+        for name, old in java.outside():
+            try:
+                listing = self.registry.listing("maven", name)
+                newer = [
+                    v
+                    for v in listing.versions
+                    if ranges.order_key("maven", v) > ranges.order_key("maven", old)
+                    and not ranges.is_prerelease("maven", v)
+                    and ranges.breaking("maven", old, v) is False
+                ]
+                if not newer:
+                    continue
+                now = {(n.name, n.version) for n in ours}
+                edits = java.update_outside(
+                    name, old, newer[-1], lambda then, now=now: not now <= then
+                )
+            except (PackageNotFound, RegistryUnavailable):
+                continue
+            if edits:
+                self._rebuild_java(java, edits)
+                out.append(
+                    {"package": f"{name}@{old}", "to": newer[-1], "how": "parent", "reason": None}
+                )
+                ours = [n for n in ours if n.ident in self.graph.nodes]
+        return out
+
+    def _family(self, node: Node) -> list[Node]:
+        """Maven packages released together with this one, going by group and version."""
+        group, poms = node.name.partition(":")[0], self._poms()
+        return [
+            n
+            for n in self.graph.nodes.values()
+            if n.ecosystem == "maven"
+            and n.version == node.version
+            and n.name != node.name
+            and n.name.startswith(f"{group}:")
+            and not n.is_local
+            and n.sources & poms
+        ]
+
+    def _java_candidates(
+        self, node: Node, clean: list[str], affected: Callable[..., bool]
+    ) -> tuple[list[str], list[Node]]:
+        """The versions worth choosing from, and the packages to move along with this one."""
+        # Builds for another platform are no replacement: 33.0-android for 32.0-jre.
+        variant = ranges.maven_variant(node.version)
+        clean = [v for v in clean if ranges.maven_variant(v) == variant] or [
+            v for v in clean if not variant and ranges.maven_variant(v) == "jre"
+        ]
+        family = self._family(node)
+        self.registry.warm("maven", [n.name for n in family])
+        shared = clean
+        for other in family:
+            try:
+                published = set(self.registry.listing("maven", other.name).versions)
+            except (PackageNotFound, RegistryUnavailable):
+                published = set()
+            shared = [v for v in shared if v in published and not affected(v, other.name)]
+        for versions, along in ((shared, family), (clean, [])):
+            if same := [v for v in versions if not ranges.breaking("maven", node.version, v)]:
+                return same, along
+        # A new major version is only an option where the project itself chose the old one.
+        if clean and not self._open_java(node).declares(node.name):
+            raise InvalidChange(
+                f"Only a new major version ({clean[0]} or later) is free of these advisories. "
+                "What needs this package has to be updated first"
+            )
+        return (shared, family) if shared else (clean, [])
+
     # -- Changes -----------------------------------------------------------------------
 
     def remove(self, ident: Ident) -> None:
         node = self.graph.nodes[ident]
+        if node.ecosystem == "maven":
+            java = self._open_java(node)
+            needed_by = [p for p in map(self.graph.nodes.get, self._parents(ident)) if p]
+            self._rebuild_java(java, java.remove(node.name))
+            left = [n for n in self._versions("maven", node.name, self._poms()) if n.sources]
+            for parent in needed_by:
+                if parent.first_party or (left and parent.ident not in self.graph.nodes):
+                    continue
+                message = (
+                    f"Still installed, because {parent.label} needs it"
+                    if left
+                    else f"{parent.label} needs it and may stop working without it"
+                )
+                self._conflict(node.label, parent.label, None, message)
+            return
         own = False
         for parent_id in self._parents(ident):
             parent = self.graph.nodes[parent_id]
@@ -216,6 +378,10 @@ class Engine:
         if version == node.version:
             raise InvalidChange(f"{node.name} is already at {version}")
         self.registry.release(node.ecosystem, node.name, version)  # must exist
+        if node.ecosystem == "maven":
+            java = self._open_java(node)
+            self._rebuild_java(java, java.upgrade(node.name, node.version, version))
+            return (node.name, version, False, False, "maven")
         new, created = self._node(node.ecosystem, node.name, version, node.sources)
         forced: list[str] = []
         accepted_by_others = declared = False
@@ -297,6 +463,22 @@ class Engine:
             raise InvalidChange(
                 f"{node.name} is not a direct dependency, so the project cannot swap it itself"
             )
+        if node.ecosystem == "maven":
+            java = self._open_java(node)
+            self._rebuild_java(java, java.replace(node.name, name, version))
+            for left in self._versions("maven", node.name, self._poms()):
+                for parent in (self.graph.nodes[p] for p in self._parents(left.ident)):
+                    self._conflict(
+                        left.label,
+                        parent.label,
+                        None,
+                        f"Still installed, because {parent.label} needs it",
+                    )
+            self._note(
+                f"{name} is a different package; whether it can do what {node.name} does here "
+                "was not checked"
+            )
+            return (name, version, False, False, "maven")
         new, created = self._node(node.ecosystem, name, version, node.sources)
         for parent_id in direct:
             parent = self.graph.nodes[parent_id]
@@ -360,7 +542,7 @@ class Engine:
     def fix(
         self,
         ident: Ident,
-        affected: Callable[[str], bool],
+        affected: Callable[..., bool],  # (version), for Maven also (version, name)
         others_found: Callable[[list[str]], dict[str, int]] = lambda _versions: {},
     ) -> dict[str, Any]:
         """Move a package to a version that `affected` clears, with the least disruption.
@@ -370,6 +552,8 @@ class Engine:
         node = self.graph.nodes[ident]
         eco = node.ecosystem
         out: dict[str, Any] = {"package": node.label, "to": None, "how": None, "reason": None}
+        if eco == "maven" and not node.sources & self._poms():
+            return out | {"reason": "Changes to Gradle projects cannot be simulated yet"}
         try:
             listing = self.registry.listing(eco, node.name)
         except NotSimulated:
@@ -385,6 +569,12 @@ class Engine:
             and not ranges.is_prerelease(eco, v)
             and not affected(v)
         ]
+        along: list[Node] = []
+        if eco == "maven":
+            try:
+                clean, along = self._java_candidates(node, clean, affected)
+            except InvalidChange as exc:
+                return out | {"reason": str(exc)}
         if not clean:
             return out | {"reason": "No later version without these advisories is published"}
         others: list[tuple[Node, str | None]] = []
@@ -412,7 +602,7 @@ class Engine:
             direct = len(others) < len(self._parents(ident))
             # `npm update` takes the newest version the ranges allow.
             version = fitting[-1] if eco == "npm" and not direct else gentlest(fitting)
-            how = "declared" if direct else "within_ranges"
+            how = "declared" if direct else "managed" if eco == "maven" else "within_ranges"
         elif self._tool(node) in OVERRIDE_TOOLS:
             version, how = gentlest(cleanest(clean)), "forced"
         else:
@@ -425,6 +615,15 @@ class Engine:
             self.upgrade(ident, version, force=how == "forced")
         except (PackageNotFound, RegistryUnavailable):
             return out | {"reason": f"{node.name} {version} could not be looked up"}
+        except InvalidChange as exc:
+            if eco != "maven":
+                raise
+            return out | {"reason": str(exc)}
+        for other in along:
+            if other.ident in self.graph.nodes:
+                # One that cannot follow is named in the warnings (simulation/java.py).
+                with contextlib.suppress(InvalidChange, PackageNotFound, RegistryUnavailable):
+                    self.upgrade(other.ident, version)
         return out | {"to": version, "how": how}
 
     # -- Resolution --------------------------------------------------------------------

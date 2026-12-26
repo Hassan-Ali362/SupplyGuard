@@ -156,6 +156,10 @@ def _dependency(db: Session, scan: Scan, dependency_id: uuid.UUID) -> Dependency
     if dep.ecosystem not in SIMULATED:
         label = ECOSYSTEMS[dep.ecosystem].label
         raise AppError(409, "not_supported", f"Changes to {label} packages can’t be simulated yet")
+    if dep.ecosystem == "maven" and not any(s.endswith("pom.xml") for s in dep.sources):
+        raise AppError(
+            409, "not_supported", "Changes to Gradle projects can’t be simulated yet, only Maven"
+        )
     return dep
 
 
