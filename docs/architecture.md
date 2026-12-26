@@ -112,7 +112,19 @@ moves parents and imported version lists from outside the project, such as Sprin
 their newest release with the same major version, if that changes an affected package. Then it
 moves libraries of one group and version together, and takes a new major version only for
 packages whose version the project sets itself. A single change overrules just that package.
-Gradle projects are refused, because their lockfile does not say what needs what.
+
+Gradle lockfiles give one version per package for each configuration (compiling, running, tests
+and so on), but not what needs what. That comes from the POMs, and from Gradle's own metadata
+where a library publishes it (`simulation/gradle.py`). In each configuration the highest version
+that anything asks for wins, and locked versions never go down by themselves. A fix changes the
+version where the build files give it, also in `libs.versions.toml`, `gradle.properties` or a
+variable, which then moves everything that uses that variable. Otherwise it adds a constraint to
+the project's build file, or a rule for Spring's dependency management plugin if that is used. A
+range is left alone if its newest version is the fixed one. Build files are programs that are
+never run, so only plain ways to write a dependency are understood
+(`simulation/gradlefiles.py`), and which constraint counts for which configuration follows
+Gradle's usual names. Packages that nothing needs any more are dropped only if the needs of all
+others are known, which is not so for libraries outside Maven Central, such as Android's.
 
 .NET solutions hold many projects, each with its own versions, so they have a resolver of their
 own (`simulation/dotnet.py`). For each project and target framework, a version that the project
@@ -123,7 +135,13 @@ the changed one. If a project names an older version than something now needs, w
 refuses, that version is raised too. A package that others bring in is fixed by naming it in the
 project. Versions are edited where they stand (`simulation/msbuild.py`): in the project file, in
 `Directory.Packages.props`, or in a property if nothing else uses it. Without a lockfile only
-direct packages are known, and the result says so. Projects with a `packages.config` are refused.
+direct packages are known, and the result says so.
+
+Projects with a `packages.config` list every package without what needs it, which the registry
+answers (`simulation/packages_config.py`). A package too old for a changed one is raised to the
+lowest version that is enough, missing ones are added, and nothing is removed by itself. The
+project file repeats each version in the paths of its references, so there is no patch: the
+result gives the `nuget update` command, and removals are described.
 
 Dart and Swift lockfiles do not say what needs what, and none of Dart, Elixir and Swift records
 the ranges a project asks for. Both are added before a change is made, from the registry and from

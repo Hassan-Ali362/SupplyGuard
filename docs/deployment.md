@@ -10,7 +10,7 @@ settings. This page is about one server that others reach over HTTPS.
 * A domain name and a TLS certificate: a folder with `fullchain.pem` and `privkey.pem`, owned by
   root. nginx reads them at start, so restart it after a renewal.
 * Outgoing HTTPS to `api.osv.dev`, `registry.npmjs.org`, `api.npmjs.org`, `pypi.org`, `repo1.maven.org`,
-  the Go and Rust registries, GitHub, and the model provider if you use the AI analyst.
+  GitHub, the other registries listed in [security.md](security.md), and the model provider if you use the AI analyst.
 
 ## Install
 
