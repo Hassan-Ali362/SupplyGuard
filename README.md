@@ -35,9 +35,12 @@ vulnerable on purpose (26 December 2026; waiting times are shortened):
 
 ![Three possible secrets and the first code injection findings](docs/images/secrets-and-code.png)
 
-**What-if simulation**: predicted effect of fixing every critical and high finding.
+**What-if simulation**: predicted effect of fixing every critical and high finding. Most of what is
+left sits inside the downloads of two old development tools, where only their authors can update
+it. Applied for real with npm 11, this patch left 177 findings and a score of 97: the
+simulation warns that npm's own download can hold older copies than it can see.
 
-![Predicted risk score falling from 100 to 62](docs/images/what-if.png)
+![Predicted risk score falling from 100 to 95, with 142 of 366 findings left](docs/images/what-if.png)
 
 **The patch**: the changes behind that prediction, to review and apply yourself. SupplyGuard never
 changes the repository.
@@ -73,7 +76,7 @@ changes the repository.
 | Licence policy | Per workspace: allow, review or refuse each licence group, with exceptions for single licences. Applied to every scan, old and new. Nothing is judged until a policy is saved. Syft works offline from lockfiles, so many Python, Go and Rust components have no licence data. |
 | SBOM comparison | Components added, removed or updated since the previous scan of a repository, or any other scan of it, with licence changes. |
 | What-if simulation (npm, Python, Go, Rust, PHP, Ruby, .NET, Java, Dart, Elixir, Swift) | Try removing, upgrading, downgrading or replacing packages, or fixing every critical and high finding, on a copy of a scan. Shows the predicted score, findings fixed and introduced, version conflicts, likely breaking changes, licence changes and a graph of the difference. New versions are resolved from public registry data, so the result is a prediction, and gaps are listed. Private registries are not consulted. |
-| Remediation patch | A diff of `package.json`, `pyproject.toml`, `Pipfile`, requirements files, `Cargo.toml`, `go.mod`, `pom.xml`, `composer.json`, `Gemfile` or gemspecs to review and apply yourself, with the command that refreshes the lockfile. SupplyGuard never changes a repository. Edits it cannot make safely are described instead. |
+| Remediation patch | A diff of `package.json`, `pnpm-workspace.yaml`, `pyproject.toml`, `Pipfile`, requirements files, `Cargo.toml`, `go.mod`, `pom.xml`, `composer.json`, `Gemfile` or gemspecs to review and apply yourself, with the command that refreshes the lockfile. SupplyGuard never changes a repository. Edits it cannot make safely are described instead. |
 | Attack graph | Interactive React Flow graph of every path from the project to each vulnerable package. It is laid out by dependency depth (very large graphs are cut to shortest paths, and say so), can include or hide dev-only packages, and lists each package's advisories. |
 | Vulnerabilities & malicious packages | Every registry package checked against OSV.dev (GHSA, OpenSSF malicious packages and more). Severity comes from the advisory's own rating, else its CVSS v3 vector, else "unknown". Fixed versions, affected ranges, dependency paths and deterministic remediation text per finding. If OSV.dev is unreachable the scan is marked **partial**, never clean. |
 | Package trust | npm and PyPI metadata checked for signs of malice: names resembling well-known packages, suspicious install scripts, new publishers, removed versions, inflated version numbers and more, documented in [docs/package-trust.md](docs/package-trust.md). Five levels with evidence and confidence; only a published advisory makes a package "confirmed malicious". Other packages are checked for malicious-package advisories, Rust also for similar names. Code inside packages is not examined. |

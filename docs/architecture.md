@@ -161,10 +161,28 @@ Packagist describes what a PHP package replaces or provides, and that counts as 
 Gemfile is a Ruby program that is never run: only entries on one line with plain versions are
 edited, and any other change is described in words.
 
+Some npm packages carry copies of others inside their own download (`inBundle` in the lockfile).
+No override reaches those, so they stay until a newer version of the package that contains them is
+used. For such a newer version the registry names the copies but not their versions; the newest that
+fit are assumed, which is optimistic, and the result says so.
+
 Known limits, shown with each result where they apply: Python markers are evaluated for
 Linux and CPython 3.13; Cargo features are not resolved; flat lockfiles do not record what
 brings a package in. The patch (`simulation/patch.py`) edits text and is checked by parsing
 the file again; lockfiles are left to the package manager.
+
+The commands that go with it follow what the package managers were found to do:
+
+* npm keeps an old copy when the same override is given for one range and for all, so only the
+  general one is written.
+* pnpm 11 and later ignore overrides in `package.json` without a message. They go to
+  `pnpm-workspace.yaml`, unless the project uses an older pnpm or already has them in `package.json`.
+* Yarn 1 cannot update an indirect package: `yarn upgrade` succeeds and changes nothing. Its entries
+  have to be deleted from `yarn.lock` first, which is described in words.
+* Composer gets all packages in one command, because one at a time they block each other. Without
+  `--no-security-blocking` it refuses while any package with a known advisory stays.
+* Bundler also gets one command. It names every gem that moves, because `--conservative` keeps the
+  others, such as `actionpack` when only `rails` is named, and then finds no solution.
 
 ## AI analyst
 
