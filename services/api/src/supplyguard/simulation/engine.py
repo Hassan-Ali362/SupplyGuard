@@ -8,7 +8,7 @@ real lockfile. Everything that could not be determined is recorded, never assume
 import contextlib
 from collections import deque
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
 
 from supplyguard.deps.graph import INDIRECT_KINDS, Ident, Node, ScanGraph
@@ -27,7 +27,12 @@ if TYPE_CHECKING:
 
 # One version of a package per project; npm can install several side by side, and Cargo
 # can do so for incompatible versions.
-_FLAT = {"pypi", "go"}
+_FLAT = {"pypi", "go", "packagist", "rubygems"}
+# Nothing can be forced here, so a fix may need a newer release of what asks for a package.
+_LIFTED = {"packagist", "rubygems"}
+_TRIES = 8  # versions tried before a fix is given up
+# Tools whose command for one package takes the newest version that the ranges allow.
+_TAKES_NEWEST = {"npm", "rubygems"}
 # Tools that can force a version on packages that did not ask for it.
 OVERRIDE_TOOLS = {"npm", "pnpm", "yarn", "bun", "uv", "pdm"}
 _MAX_NEW_PACKAGES = 400
@@ -79,11 +84,15 @@ class Engine:
     tools: dict[str, str]  # lockfile -> tool
     # Reads the project's POM files when the first Maven package is changed.
     open_java: "Callable[[], JavaProject] | None" = None
+    # lockfile -> the PHP or Ruby versions its project allows, where it says so
+    runtimes: dict[str, list[str]] = field(default_factory=dict)
     edits: list[ManifestEdit] = field(default_factory=list)
     conflicts: list[Conflict] = field(default_factory=list)
     uncertain: list[str] = field(default_factory=list)
     added: set[Ident] = field(default_factory=set)
     _reachable: set[Ident] = field(default_factory=set)
+    # Conflicts met on the way, with a check whether they still hold in the end.
+    _passing: list[tuple[Conflict, Callable[[], bool]]] = field(default_factory=list)
     _java: "JavaProject | None" = None
     _java_error: str | None = None
 
@@ -120,6 +129,20 @@ class Engine:
         if conflict not in self.conflicts:
             self.conflicts.append(conflict)
 
+    def _refused(self, parent: Ident, name: str, spec: str | None) -> Callable[[], bool]:
+        def holds() -> bool:
+            return any(
+                p == parent and c[0] == name and ranges.satisfies(c[4], c[1], spec) is False
+                for p, c in self.graph.edges
+            )
+
+        return holds
+
+    def _met(self, conflict: Conflict, holds: Callable[[], bool]) -> None:
+        if conflict not in self.conflicts:
+            self.conflicts.append(conflict)
+            self._passing.append((conflict, holds))
+
     def _release(self, node: Node) -> Release | None:
         try:
             return self.registry.release(node.ecosystem, node.name, node.version)
@@ -132,6 +155,11 @@ class Engine:
     def requirement(self, parent: Node, child: Node) -> str | None:
         """The range `parent` asks for, from the lockfile or else the registry."""
         spec = self.graph.edges[(parent.ident, child.ident)][1]
+        if parent.ecosystem == "packagist" and spec is not None:
+            # Older scans kept ranges that belong to a package this one stands in for.
+            spec = parent.version if spec == "self.version" else spec
+            fits = ranges.satisfies("packagist", child.version, spec)
+            return None if fits is False else spec
         if spec is not None or parent.is_local:
             return spec
         release = self._release(parent)
@@ -382,6 +410,10 @@ class Engine:
             java = self._open_java(node)
             self._rebuild_java(java, java.upgrade(node.name, node.version, version))
             return (node.name, version, False, False, "maven")
+        if not self._runs(node.ecosystem, node.name, version, node.sources):
+            needs = self.registry.release(node.ecosystem, node.name, version).runtime
+            message = f"{version} needs {needs}, which the project's own files rule out"
+            self._conflict(node.name, "The project", None, message)
         new, created = self._node(node.ecosystem, node.name, version, node.sources)
         forced: list[str] = []
         accepted_by_others = declared = False
@@ -447,9 +479,11 @@ class Engine:
 
     def replace(self, ident: Ident, name: str, version: str | None) -> Ident:
         node = self.graph.nodes[ident]
+        if node.ecosystem == "packagist":
+            name = name.lower()
         if name == node.name:
             raise InvalidChange("Choose a different package to replace it with")
-        version = version or self.registry.best(node.ecosystem, name, None)
+        version = version or self._best(node.ecosystem, name, None, node.sources)
         if version is None:
             raise InvalidChange(f"{name} has no published version")
         self.registry.release(node.ecosystem, name, version)
@@ -569,6 +603,15 @@ class Engine:
             and not ranges.is_prerelease(eco, v)
             and not affected(v)
         ]
+        if clean and not (
+            runs := [v for v in clean if self._runs(eco, node.name, v, node.sources)]
+        ):
+            needs = self.registry.release(eco, node.name, clean[0]).runtime
+            return out | {
+                "reason": f"Only {clean[0]} or later is free of these advisories, and that needs "
+                f"{needs}, which the project does not allow"
+            }
+        clean = runs if clean else clean
         along: list[Node] = []
         if eco == "maven":
             try:
@@ -598,15 +641,36 @@ class Engine:
             return next(same, versions[0])
 
         if fitting:
-            fitting = cleanest(fitting)
+            options = fitting = cleanest(fitting)
             direct = len(others) < len(self._parents(ident))
-            # `npm update` takes the newest version the ranges allow.
-            version = fitting[-1] if eco == "npm" and not direct else gentlest(fitting)
+            version = fitting[-1] if eco in _TAKES_NEWEST and not direct else gentlest(fitting)
+            if direct and eco == "rubygems":  # Bundler takes the newest of a "~>" range
+                fitting = [v for v in fitting if not ranges.breaking(eco, version, v)]
+                version = fitting[-1]
             how = "declared" if direct else "managed" if eco == "maven" else "within_ranges"
+            if eco in _LIFTED:  # nothing can be forced, so a conflict would be the end of it
+                near = [v for v in options if not ranges.breaking(eco, version, v)][::-1]
+                near = near[:: max(1, len(near) // (_TRIES - 2))]  # over the whole series
+                first: Conflict | None = None
+                for v in list(dict.fromkeys([version, *near, *options]))[:_TRIES]:
+                    problem = self._attempt(node, v)
+                    if problem is None:
+                        return out | {"to": v, "how": how}
+                    first = first or problem
+                assert first is not None
+                return out | {
+                    "reason": f"{version} does not fit the other packages. {first.package}, "
+                    f"{first.required_by}: {first.message}"
+                }
         elif self._tool(node) in OVERRIDE_TOOLS:
             version, how = gentlest(cleanest(clean)), "forced"
         else:
             refusing = [o for o in others if ranges.satisfies(eco, clean[0], o[1]) is False]
+            refusing.sort(key=lambda o: not o[0].is_direct)
+            if eco in _LIFTED and (reached := self._lift(node, [p for p, _ in refusing])):
+                # Better than nothing if that is not a clean version, and said as it is.
+                how = "with_parent" if reached in clean else "partly"
+                return out | {"to": reached, "how": how}
             parent, spec = (refusing or others)[0]
             return out | {
                 "reason": f"{parent.label} asks for {spec}; a newer {parent.name} is needed first"
@@ -625,6 +689,100 @@ class Engine:
                 with contextlib.suppress(InvalidChange, PackageNotFound, RegistryUnavailable):
                     self.upgrade(other.ident, version)
         return out | {"to": version, "how": how}
+
+    def _attempt(self, node: Node, version: str) -> Conflict | None:
+        """Changes a version unless that leads to a conflict, which is returned instead."""
+        nodes = {i: replace(n, sources=set(n.sources)) for i, n in self.graph.nodes.items()}
+        graph = ScanGraph(nodes, dict(self.graph.edges))
+        lists = [list(x) for x in (self.edits, self.conflicts, self._passing, self.uncertain)]
+        added = set(self.added)
+        problem: Conflict | None = None
+        try:
+            self.upgrade(node.ident, version)
+            self.finish()
+            problem = next((c for c in self.conflicts if c not in lists[1]), None)
+        except (PackageNotFound, RegistryUnavailable, InvalidChange):
+            problem = Conflict(node.name, node.label, None, f"{version} could not be looked up")
+        if problem is not None:
+            self.graph, self.added = graph, added
+            self.edits, self.conflicts, self._passing, self.uncertain = lists
+            self.graph.recompute()
+        return problem
+
+    def _lift(self, node: Node, refusing: list[Node]) -> str | None:
+        """Tries the newest compatible release of a direct dependency that holds `node` back.
+        Returns the version of `node` that comes with it."""
+        eco = node.ecosystem
+        for parent in refusing:
+            if not parent.is_direct or parent.is_local:
+                continue
+            try:
+                newer = [
+                    v
+                    for v in self.registry.listing(eco, parent.name).versions
+                    if ranges.order_key(eco, v) > ranges.order_key(eco, parent.version)
+                    and not ranges.is_prerelease(eco, v)
+                    and ranges.breaking(eco, parent.version, v) is False
+                    and self._runs(eco, parent.name, v, parent.sources)
+                ]
+            except (PackageNotFound, RegistryUnavailable):
+                continue
+            for version in newer[: -_TRIES - 1 : -1]:
+                requires = self.registry.release(eco, parent.name, version).requires
+                spec = next((r.spec for r in requires if r.name == node.name), None)
+                if ranges.satisfies(eco, node.version, spec):
+                    break  # still content with the version that has to go
+                if self._attempt(parent, version) is None:
+                    now = [n.version for n in self._versions(eco, node.name, node.sources)]
+                    return now[0] if now else None
+        return None
+
+    def _runs(self, eco: str, name: str, version: str, sources: set[str]) -> bool:
+        """Whether some PHP or Ruby version the project allows can run a release."""
+        allowed = [self.runtimes[s] for s in sources if self.runtimes.get(s)]
+        if not allowed:
+            return True
+        try:
+            _, _, spec = (self.registry.release(eco, name, version).runtime or "").partition(" ")
+        except (PackageNotFound, RegistryUnavailable):
+            return True
+        return not spec or all(
+            any(ranges.satisfies(eco, language, spec) is not False for language in languages)
+            for languages in allowed
+        )
+
+    def _agreed(self, node: Node, spec: str | None, sources: set[str]) -> str | None:
+        """The newest release of `node` that a new requirement and all present ones accept."""
+        eco, specs = node.ecosystem, [spec]
+        for parent_id in self._parents(node.ident):
+            parent = self.graph.nodes[parent_id]
+            if parent.first_party or self._parents(parent_id):  # not one just replaced
+                specs.append(self.requirement(parent, node))
+        return next(
+            (
+                v
+                for v in reversed(self.registry.listing(eco, node.name).versions)
+                if not ranges.is_prerelease(eco, v)
+                and all(s is None or ranges.satisfies(eco, v, s) for s in specs)
+                and self._runs(eco, node.name, v, sources)
+            ),
+            None,
+        )
+
+    def _best(self, eco: str, name: str, spec: str | None, sources: set[str]) -> str | None:
+        version = self.registry.best(eco, name, spec)
+        if version is None or self._runs(eco, name, version, sources):
+            return version
+        return next(
+            (
+                v
+                for v in reversed(self.registry.listing(eco, name).versions)
+                if not ranges.is_prerelease(eco, v)
+                and (spec is None or ranges.satisfies(eco, v, spec))
+                and self._runs(eco, name, v, sources)
+            ),
+            None,
+        )
 
     # -- Resolution --------------------------------------------------------------------
 
@@ -646,6 +804,16 @@ class Engine:
             for need in wanted:
                 for resolved, previous in self._resolve(node, need):
                     queue.append((resolved, previous))
+            for name, spec in release.conflicts.items():
+                for other in self._versions(node.ecosystem, name, node.sources):
+                    if ranges.satisfies(node.ecosystem, other.version, spec):
+                        message = f"Cannot be installed together with {other.label}"
+                        self._met(
+                            Conflict(name, node.label, spec, message),
+                            lambda a=node.ident, b=other.ident: (
+                                a in self.graph.nodes and b in self.graph.nodes
+                            ),
+                        )
 
     def _go_needed(self, node: Node, wanted: list[Requires], old: Node | None) -> list[Requires]:
         """go.mod files also list modules that only tests use. One that the old version
@@ -672,6 +840,10 @@ class Engine:
             if spec is None or ranges.satisfies(eco, candidate.version, spec):
                 self._link(parent, candidate, need)
                 return []
+        if not installed and (other := self._stand_in(parent, need)):
+            same = other.name == name
+            self._link(parent, other, need if same else Requires(other.name, None, need.kind))
+            return []
         if need.kind == "peer" and installed:
             self._conflict(
                 name,
@@ -681,7 +853,10 @@ class Engine:
             )
             return []
         try:
-            version = self.registry.best(eco, name, spec)
+            version = None
+            if eco in _LIFTED and installed:
+                version = self._agreed(installed[0], spec, parent.sources)
+            version = version or self._best(eco, name, spec, parent.sources)
         except PackageNotFound:
             self._note(f"{name}, needed by {parent.label}, is not in the public registry")
             return []
@@ -699,11 +874,10 @@ class Engine:
                 other = self.graph.nodes[other_id]
                 asked = self.requirement(other, moved)
                 if ranges.satisfies(eco, version, asked) is False:
-                    self._conflict(
-                        name,
-                        other.label,
-                        asked,
-                        f"Asks for {asked}, but {parent.label} needs {spec}",
+                    message = f"Asks for {asked}, but {parent.label} needs {spec}"
+                    self._met(
+                        Conflict(name, other.label, asked, message),
+                        self._refused(other_id, name, asked),
                     )
                 kind, old_spec = self.graph.edges[(other_id, moved.ident)]
                 self._move(other_id, moved.ident, new.ident, old_spec)
@@ -715,6 +889,30 @@ class Engine:
                     self._edit("set", other, new, kind, old_spec)
         self._link(parent, new, need)
         return [(new, moved)] if created else []
+
+    def _stand_in(self, parent: Node, need: Requires) -> Node | None:
+        """What is there instead of a published package: one from a private source or a
+        branch, or with Composer one that replaces or provides it."""
+        eco = parent.ecosystem
+        here = [
+            n
+            for n in self.graph.nodes.values()
+            if n.ecosystem == eco and n.sources & parent.sources and not n.is_root
+        ]
+        if own := next((n for n in here if n.is_local and n.name == need.name), None):
+            return own
+        if eco != "packagist":
+            return None
+        used = {child for _, child in self.graph.edges}
+        here = [n for n in here if not n.is_local and n.ident in used]
+        self.registry.warm(eco, [n.name for n in here])
+        for node in here:
+            with contextlib.suppress(PackageNotFound, RegistryUnavailable):
+                offered = self.registry.release(eco, node.name, node.version).provides
+                version = offered.get(need.name)
+                if version and ranges.satisfies(eco, version, need.spec) is not False:
+                    return node
+        return None
 
     def _replaceable(self, eco: str, installed: list[Node], version: str) -> Node | None:
         """The installed version that has to give way to `version`, if any."""
@@ -744,6 +942,9 @@ class Engine:
                 if not n.is_root and n.depth is None and (i in self._reachable or i in self.added)
             ]
             if not orphans:
+                gone = [c for c, holds in self._passing if not holds()]
+                self.conflicts = [c for c in self.conflicts if c not in gone]
+                self._passing = [p for p in self._passing if p[0] not in gone]
                 return self.graph
             for ident in orphans:
                 self._drop(ident)
@@ -767,6 +968,18 @@ def updated_spec(ecosystem: str, old: str | None, version: str) -> str:
         if old.startswith("^") or (old.startswith("~") and not old.startswith("~=")):
             return f"{old[0]}{bare}"
         return f"=={bare}" if old.startswith("==") else f">={bare}"
+    if ecosystem == "rubygems":
+        if old and (old[0].isdigit() or old.startswith("=")):
+            return bare
+        # "~> 2.2" keeps to 2.x; the second part asks for the fixed version at least.
+        major_minor = ".".join(bare.split(".")[:2])
+        if old.startswith(">"):
+            return f">= {bare}"
+        if old.startswith("~>") and old.partition(",")[0].count(".") > 1:
+            return f"~> {bare}"
+        return f"~> {major_minor}, >= {bare}"
+    if ecosystem == "packagist" and "*" in old and old != "*":
+        return f"~{bare}"
     if old[:1] in ("^", "~"):
         return f"{old[0]}{bare}"
     if ecosystem == "cargo":

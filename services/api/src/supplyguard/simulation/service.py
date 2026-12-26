@@ -38,6 +38,7 @@ from supplyguard.simulation import ranges
 from supplyguard.simulation.engine import Engine, InvalidChange
 from supplyguard.simulation.java import JavaProject, review
 from supplyguard.simulation.registry import PackageNotFound, Registry, RegistryUnavailable
+from supplyguard.simulation.runtimes import allowed_runtimes
 from supplyguard.storage import get_storage
 
 Key = tuple[str, str, str]  # ecosystem, name, version
@@ -281,6 +282,10 @@ def _demanding(runtime: str) -> bool:
         return ranges.satisfies("npm", "18.20.0", spec) is not True
     if language == "Python":
         return ranges.satisfies("pypi", "3.10.0", spec) is not True
+    if language == "PHP":
+        return ranges.satisfies("packagist", "8.1.0", spec) is not True
+    if language == "Ruby":
+        return ranges.satisfies("rubygems", "3.1.0", spec) is not True
     return True
 
 
@@ -547,19 +552,41 @@ def _fix_severe(
     return outcomes
 
 
-def _open_java(scan: Scan, summary: dict[str, Any], registry: Registry) -> JavaProject:
-    """The Maven projects of a scan, from the stored source."""
+def _source_files(scan: Scan, *names: str) -> dict[str, str]:
     storage = get_storage()
     if not scan.archive_key or not storage.exists(scan.archive_key):
-        raise InvalidChange("The scanned source, which Java changes need, is no longer stored")
+        raise InvalidChange("The scanned source, which this change needs, is no longer stored")
     try:
-        files = read_texts(
+        return read_texts(
             storage.local_path(scan.archive_key),
             Limits.from_settings(get_settings()),
-            lambda path: posixpath.basename(path) == "pom.xml",
+            lambda path: posixpath.basename(path) in names,
         )
     except IngestionError as exc:
         raise InvalidChange("The scanned source could not be read") from exc
+
+
+def _runtimes(scan: Scan, tools: dict[str, str]) -> dict[str, list[str]]:
+    """The PHP and Ruby versions that projects allow, as far as their files say."""
+    beside = {"composer": "composer.json", "bundler": "Gemfile"}
+    wanted = {
+        lockfile: posixpath.join(posixpath.dirname(lockfile), beside[tool])
+        for lockfile, tool in tools.items()
+        if tool in beside
+    }
+    if not wanted:
+        return {}
+    files = _source_files(scan, *beside.values())
+    return {
+        lockfile: allowed_runtimes(files[path])
+        for lockfile, path in wanted.items()
+        if path in files
+    }
+
+
+def _open_java(scan: Scan, summary: dict[str, Any], registry: Registry) -> JavaProject:
+    """The Maven projects of a scan, from the stored source."""
+    files = _source_files(scan, "pom.xml")
     status = {
         f["path"]: f["status"]
         for f in (summary.get("dependencies") or {}).get("lockfiles", [])
@@ -584,7 +611,11 @@ def simulate(db: Session, sim: Simulation, registry: Registry) -> dict[str, Any]
         for f in (summary.get("dependencies") or {}).get("lockfiles", [])
     }
     engine = Engine(
-        _copy(before), registry, tools, open_java=lambda: _open_java(scan, summary, registry)
+        _copy(before),
+        registry,
+        tools,
+        open_java=lambda: _open_java(scan, summary, registry),
+        runtimes=_runtimes(scan, tools),
     )
     outcomes = _apply(db, engine, sim.changes, ids, known, records)
     after = engine.finish()

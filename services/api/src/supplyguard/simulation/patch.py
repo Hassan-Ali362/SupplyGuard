@@ -25,6 +25,7 @@ from supplyguard.simulation.pom import edit_pom
 from supplyguard.simulation.registry import valid_name
 
 _NPM_SECTIONS = ("dependencies", "devDependencies", "optionalDependencies", "peerDependencies")
+_COMPOSER_SECTIONS = ("require", "require-dev")
 _SAFE_VERSION = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.+!_-]*$")
 _REQUIREMENTS = re.compile(r"(^|/)[^/]*requirements[^/]*\.(txt|in)$|(^|/)requirements/[^/]+\.txt$")
 
@@ -43,7 +44,11 @@ class _CannotEdit(Exception):
 
 def wanted(path: str) -> bool:
     name = posixpath.basename(path)
-    return name in {*_MANIFESTS.values()} or bool(_REQUIREMENTS.search(path))
+    return (
+        name in {*_MANIFESTS.values()}
+        or name.endswith(".gemspec")
+        or bool(_REQUIREMENTS.search(path))
+    )
 
 
 # -- package.json ----------------------------------------------------------------------
@@ -64,16 +69,24 @@ def _json_edit(text: str, change: dict[str, Any], tool: str) -> str:
     expected = json.loads(text)
     if change["action"] == "override":
         return _json_override(text, before, change, tool)
-    name, new_name = change["name"], change.get("new_name")
-    sections = [s for s in _NPM_SECTIONS if name in (before.get(s) or {})]
-    if not sections:
+    eco, new_name = change["ecosystem"], change.get("new_name")
+    # Composer ignores case in names, and PHP writes "/" as "\/" unless told not to.
+    found = [
+        (section, name)
+        for section in (_COMPOSER_SECTIONS if eco == "packagist" else _NPM_SECTIONS)
+        for name in before.get(section) or {}
+        if name == change["name"] or (eco == "packagist" and name.lower() == change["name"])
+    ]
+    if not found:
         raise _CannotEdit
-    for section in sections:
+
+    def written(value: str) -> str:
+        return re.escape(json.dumps(value, ensure_ascii=False)).replace("/", r"\\?/")
+
+    for section, name in found:
         old = before[section][name]
         start, stop = _json_block(text, section)
-        entry = re.compile(
-            rf'"{re.escape(name)}"(\s*:\s*){re.escape(json.dumps(old, ensure_ascii=False))}'
-        )
+        entry = re.compile(rf"{written(name)}(\s*:\s*){written(old)}")
         m = entry.search(text, start, stop)
         if m is None:
             raise _CannotEdit
@@ -90,10 +103,11 @@ def _json_edit(text: str, change: dict[str, Any], tool: str) -> str:
             del expected[section][name]
             continue
         target = new_name or name
-        spec = updated_spec("npm", None if new_name else old, change["version"])
+        spec = updated_spec(eco, None if new_name else old, change["version"])
         if new_name and target in expected[section]:
             raise _CannotEdit
-        text = f'{text[: m.start()]}"{target}"{m.group(1)}{json.dumps(spec)}{text[m.end() :]}'
+        key = json.dumps(target).replace("/", r"\/" if r"\/" in m.group(0) else "/")
+        text = f"{text[: m.start()]}{key}{m.group(1)}{json.dumps(spec)}{text[m.end() :]}"
         expected[section].pop(name)
         expected[section][target] = spec
     if json.loads(text) != expected:
@@ -359,6 +373,45 @@ def _go_edit(text: str, change: dict[str, Any]) -> str:
     return after
 
 
+_GEM_LINE = re.compile(
+    r"""^(?P<head>\s*(?:gem|\w+\.add_(?:runtime_|development_)?dependency)[\s(]+)"""
+    r"""(?P<q>['"])(?P<name>[\w.-]+)(?P=q)(?P<versions>(?:\s*,\s*(?:'[^']*'|"[^"]*"))*)"""
+    r"""(?P<rest>.*)$""",
+    re.S,
+)
+# What may follow the versions: options, a condition, a comment or the closing bracket.
+_GEM_REST = re.compile(r"\s*(?:,\s*(?::\w+\s*=>|\w+:)|\)|if\b|unless\b|#|$)")
+
+
+def _gem_edit(text: str, change: dict[str, Any]) -> str:
+    """A Gemfile or gemspec is a Ruby program, so only plain one-line entries are changed."""
+    lines = re.findall(r"[^\n]*\n|[^\n]+$", text)
+    found = [
+        (i, m) for i, line in enumerate(lines) if (m := _GEM_LINE.match(line))
+        and m["name"] == change["name"]
+    ]  # fmt: skip
+    if len(found) != 1:
+        raise _CannotEdit
+    index, m = found[0]
+    code = m["rest"].partition(" #")[0].rstrip()
+    if not _GEM_REST.match(m["rest"]) or code.endswith((",", "\\", "(")):
+        raise _CannotEdit  # continues on the next line, or takes its version from code
+    if change["action"] == "remove":
+        del lines[index]
+        return "".join(lines)
+    quote = m["q"]
+    old = ", ".join(a or b for a, b in re.findall(r"""'([^']*)'|"([^"]*)\"""", m["versions"]))
+    name = change.get("new_name") or m["name"]
+    if name != m["name"]:
+        old = ""
+        if re.search(r"\brequire\b", code):
+            raise _CannotEdit  # names a file of the old gem
+    spec = updated_spec("rubygems", old, change["version"])
+    versions = "".join(f", {quote}{part}{quote}" for part in spec.split(", "))
+    lines[index] = f"{m['head']}{quote}{name}{quote}{versions}{m['rest']}"
+    return "".join(lines)
+
+
 # -- Putting it together ---------------------------------------------------------------
 
 _MANIFESTS = {
@@ -373,7 +426,10 @@ _MANIFESTS = {
     "cargo": "Cargo.toml",
     "go": "go.mod",
     "maven": "pom.xml",
+    "composer": "composer.json",
+    "bundler": "Gemfile",
 }
+_ALL = "--with-all-dependencies"
 _REFRESH = {
     "npm": "npm install",
     "pnpm": "pnpm install",
@@ -386,6 +442,9 @@ _REFRESH = {
     "go": "go mod tidy",
     "cargo": "cargo update --workspace",
     "maven": "mvn verify",
+    # Without names, `composer update` would move every package.
+    "composer": f"composer update {{name}} {_ALL}",
+    "bundler": "bundle install",
 }
 _REFRESH_ONE = {
     "npm": "npm update {name}",
@@ -398,6 +457,8 @@ _REFRESH_ONE = {
     "pipenv": "pipenv upgrade {name}=={version}",
     "cargo": "cargo update -p {name} --precise {version}",
     "go": "go get {name}@{version}",
+    "composer": "composer update {name}:{version} --with-dependencies",
+    "bundler": "bundle update {name} --conservative",
 }
 
 
@@ -425,6 +486,9 @@ def _manifest_path(change: dict[str, Any], tool: str, files: dict[str, str]) -> 
         return None
     directory = posixpath.dirname(lockfile)
     root = posixpath.join(directory, manifest)
+    if tool == "bundler":  # a gem of the project's own lists its needs in its gemspec
+        own = [p for p in files if posixpath.basename(p) == f"{change['project']}.gemspec"]
+        return own[0] if len(own) == 1 else root
     if change["action"] in ("override", "refresh"):
         return root
     prefix = f"{directory}/" if directory else ""
@@ -448,6 +512,10 @@ def _editor(path: str, tool: str) -> Callable[[str, dict[str, Any]], str]:
     name = posixpath.basename(path)
     if name == "package.json":
         return lambda text, change: _json_edit(text, change, tool)
+    if name == "composer.json":
+        return lambda text, change: _json_edit(text, change, tool)
+    if name == "Gemfile" or name.endswith(".gemspec"):
+        return _gem_edit
     if name == "pyproject.toml":
         return lambda text, change: _pyproject_edit(text, change, tool)
     if name in ("Cargo.toml", "Pipfile"):
@@ -474,13 +542,23 @@ def build(edits: list[dict[str, Any]], files: dict[str, str], tools: dict[str, s
     patch = Patch()
     edited = dict(files)
     commands: dict[str, None] = {}
+    composer: dict[str, dict[str, None]] = {}  # lockfile -> changed packages
 
     def command(tool: str, lockfile: str, template: str, change: dict[str, Any]) -> None:
         directory = posixpath.dirname(lockfile)
         # Names and paths come from the repository, so only plain ones reach a command.
         if directory and not re.fullmatch(r"[\w./@-]+", directory):
             directory = "the project's directory"
-        line = template.format(name=change["name"], version=change.get("version"))
+        names = [change["name"], change.get("new_name")]
+        name = " ".join(n for n in names if n)
+        if tool == "composer" and template == _REFRESH[tool]:
+            # Composer refuses to update some packages while others no longer match the lock.
+            name = " ".join(composer.setdefault(lockfile, {}) | dict.fromkeys(name.split()))
+            composer[lockfile] = dict.fromkeys(name.split())
+            for old in [c for c in commands if c.startswith("composer update") and _ALL in c]:
+                if old.partition("  # in ")[2] == directory:
+                    del commands[old]
+        line = template.format(name=name, version=change.get("version"))
         commands[f"{line}  # in {directory}" if directory else line] = None
 
     # Maven's were tried one after the other, and a later one may build on an override.
@@ -525,7 +603,8 @@ def build(edits: list[dict[str, Any]], files: dict[str, str], tools: dict[str, s
     patch.diff = "".join(chunks)
     # Whole-lockfile refreshes first, then single packages.
     patch.commands = sorted(
-        commands, key=lambda c: not any(c.startswith(r) for r in _REFRESH.values())
+        commands,
+        key=lambda c: _ALL not in c and not any(c.startswith(r) for r in _REFRESH.values()),
     )
     patch.manual = list(dict.fromkeys(patch.manual))
     return patch

@@ -445,7 +445,9 @@ def test_composer_lock() -> None:
     assert nodes["phpunit/phpunit"].dev_only
     assert nodes["acme/helpers"].is_local  # not from Packagist
     assert nodes["acme/branch"].is_local  # a branch has no version to compare
-    # illuminate/support is part of laravel/framework.
+    # illuminate/support is part of laravel/framework, so its range is not Laravel's.
+    specs = {(e.parent, e.child): e.spec for e in graph.edges}
+    assert specs[("acme/helpers", "laravel/framework")] is None
     assert graph.unresolved == ["acme/helpers -> missing/one@^1"]
     for bad in ("{}", "[", "[]"):
         with pytest.raises(LockfileError):
