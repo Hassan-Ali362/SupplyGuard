@@ -80,6 +80,8 @@ class Release:
     groups: dict[str, list[Requires]] | None = None
     listed: bool = True
     license: str | None = None
+    # npm: packages that come inside the download, in versions the registry does not name.
+    contains: frozenset[str] = frozenset()
 
 
 @dataclass
@@ -573,6 +575,9 @@ class Registry:
             Requires(n, str(s), "peer", conditional=bool((peers_meta.get(n) or {}).get("optional")))
             for n, s in (entry.get("peerDependencies") or {}).items()
         ]
+        contains = entry.get("bundleDependencies") or entry.get("bundledDependencies") or ()
+        if contains is True:
+            contains = entry.get("dependencies") or ()
         engines = entry.get("engines")
         node = _text(engines.get("node")) if isinstance(engines, dict) else None
         return Release(
@@ -582,6 +587,7 @@ class Registry:
             runtime=f"Node.js {node}" if node else None,
             deprecated=_text(entry.get("deprecated")),
             install_script=entry.get("hasInstallScript") is True,
+            contains=frozenset(map(str, contains)),
         )
 
     def npm_manifest(self, name: str, version: str) -> dict[str, Any]:

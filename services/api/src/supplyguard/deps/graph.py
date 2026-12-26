@@ -185,6 +185,23 @@ def _ident(graph: LockGraph, key: str) -> Ident:
     return (pkg.name, pkg.version, False, pkg.local, graph.ecosystem)
 
 
+def contained(
+    graph: LockGraph,
+) -> tuple[dict[tuple[Ident, Ident], set[Ident]], set[tuple[Ident, Ident]]]:
+    """npm: for a parent and child, the packages whose download contains that child, and the
+    pairs where the child is (also) installed on its own."""
+    out: dict[tuple[Ident, Ident], set[Ident]] = {}
+    loose: set[tuple[Ident, Ident]] = set()
+    for edge in graph.edges:
+        pair = (_ident(graph, edge.parent), _ident(graph, edge.child))
+        owner = graph.packages[edge.child].inside
+        if owner is None or owner not in graph.packages:
+            loose.add(pair)
+        else:
+            out.setdefault(pair, set()).add(_ident(graph, owner))
+    return out, loose
+
+
 def _root_name(graph: LockGraph, name: str) -> str:
     if name and name not in (".", "(root)"):
         return name

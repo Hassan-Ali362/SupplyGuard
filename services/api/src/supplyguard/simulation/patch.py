@@ -11,10 +11,11 @@ import json
 import posixpath
 import re
 import tomllib
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from typing import Any
 
+import yaml
 from packaging.requirements import InvalidRequirement, Requirement
 from packaging.utils import canonicalize_name
 
@@ -29,8 +30,10 @@ from supplyguard.simulation.pom import edit_pom
 from supplyguard.simulation.registry import valid_name
 
 _NPM_SECTIONS = ("dependencies", "devDependencies", "optionalDependencies", "peerDependencies")
+_PNPM_SETTINGS = "pnpm-workspace.yaml"
 _COMPOSER_SECTIONS = ("require", "require-dev")
 _SOLUTIONS = (".sln", ".slnx")
+_LOCKED_GEM = re.compile(r"^ {4}([\w.-]+) \(", re.MULTILINE)
 _SAFE_VERSION = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.+!_-]*$")
 _REQUIREMENTS = re.compile(r"(^|/)[^/]*requirements[^/]*\.(txt|in)$|(^|/)requirements/[^/]+\.txt$")
 
@@ -53,6 +56,9 @@ def wanted(path: str) -> bool:
         name in {*_MANIFESTS.values()}
         or name.endswith(".gemspec")
         or name in SHARED
+        or name == _PNPM_SETTINGS
+        or name == "yarn.lock"  # says which Yarn it belongs to
+        or name == "Gemfile.lock"  # and this one, which gems a command may name
         or reads(path)
         or name.lower().endswith((*PROJECT_FILES, *_SOLUTIONS))
         or bool(_REQUIREMENTS.search(path))
@@ -167,6 +173,43 @@ def _json_override(text: str, before: dict[str, Any], change: dict[str, Any], to
     block = newline.join([f"{body}{',' if body else ''}", *lines, unit * existing])
     text = f"{text[:start]}{block}{text[stop:]}"
     if json.loads(text) != expected:
+        raise _CannotEdit
+    return text
+
+
+def _pnpm_place(root: str, files: dict[str, str]) -> str:
+    """The file whose overrides pnpm reads: package.json before version 10, both in 10, and only
+    pnpm-workspace.yaml from 11 on, where those in package.json are ignored without a word."""
+    data = json.loads(files[root])
+    used = re.match(r"pnpm@(\d+)", str(data.get("packageManager") or ""))
+    present = isinstance(data.get("pnpm"), dict) and "overrides" in data["pnpm"]
+    if (used and int(used[1]) < 10) or (present and (not used or int(used[1]) == 10)):
+        return root
+    return posixpath.join(posixpath.dirname(root), _PNPM_SETTINGS)
+
+
+def _pnpm_override(text: str, change: dict[str, Any]) -> str:
+    version, spec = change["version"], change.get("old_spec")
+    key = f"{change['name']}@{spec}" if spec else change["name"]
+    before = yaml.safe_load(text) or {}
+    held = before.get("overrides") or {}
+    if held.get(key) == version:
+        return text
+    if key in held:
+        raise _CannotEdit
+    newline = "\r\n" if "\r\n" in text else "\n"
+    if text and not text.endswith("\n"):
+        text += newline
+    unit = "  "
+    if m := re.search(
+        r"^overrides:[ \t]*(?:#[^\n]*)?\r?\n(?:(?:[ \t]*(?:#[^\n]*)?\r?\n)*([ ]+)\S)?", text, re.M
+    ):
+        unit, at = m[1] or unit, text.index("\n", m.start()) + 1
+    else:
+        text, at = f"{text}overrides:{newline}", len(text) + len("overrides:") + len(newline)
+    line = f"{unit}{json.dumps(key)}: {json.dumps(version)}{newline}"
+    text = text[:at] + line + text[at:]
+    if yaml.safe_load(text) != before | {"overrides": held | {key: version}}:
         raise _CannotEdit
     return text
 
@@ -441,7 +484,9 @@ _MANIFESTS = {
     "swiftpm": "Package.swift",
 }
 _DECLARED = ("pub", "mix", "swiftpm")  # simulation/declared.py reads and edits these
-_ALL = "--with-all-dependencies"
+# Composer 2.9 and later refuse to plan any update while a package with a known advisory stays, also
+# one that has no fix. Without --minimal-changes, everything the packages need is updated too.
+_ALL = "--with-all-dependencies --minimal-changes --no-security-blocking"
 _REFRESH = {
     "npm": "npm install",
     "pnpm": "pnpm install",
@@ -465,14 +510,14 @@ _REFRESH_ONE = {
     "npm": "npm update {name}",
     "pnpm": "pnpm update {name} --depth Infinity",
     "yarn": "yarn up -R {name}",
-    "bun": "bun update",
+    "bun": "bun update {name}",
     "poetry": "poetry update {name}",
     "uv": "uv lock --upgrade-package {name}=={version}",
     "pdm": "pdm update {name}",
     "pipenv": "pipenv upgrade {name}=={version}",
     "cargo": "cargo update -p {name} --precise {version}",
     "go": "go get {name}@{version}",
-    "composer": "composer update {name}:{version} --with-dependencies",
+    "composer": "composer update {name}:{version}",
     "bundler": "bundle update {name} --conservative",
     "pub": "dart pub upgrade {name}",
     "mix": "mix deps.update {name}",
@@ -532,6 +577,8 @@ def _manifest_path(change: dict[str, Any], tool: str, files: dict[str, str]) -> 
 
 def _editor(path: str, tool: str) -> Callable[[str, dict[str, Any]], str]:
     name = posixpath.basename(path)
+    if name == _PNPM_SETTINGS:
+        return _pnpm_override
     if name == "package.json":
         return lambda text, change: _json_edit(text, change, tool)
     if name == "composer.json":
@@ -545,6 +592,18 @@ def _editor(path: str, tool: str) -> Callable[[str, dict[str, Any]], str]:
     if name == "pom.xml":
         return edit_pom
     return _go_edit if name == "go.mod" else _requirements_edit
+
+
+def _directory(lockfile: str) -> str:
+    directory = posixpath.dirname(lockfile)
+    # Names and paths come from the repository, so only plain ones reach a command.
+    plain = not directory or re.fullmatch(r"[\w./@-]+", directory)
+    return directory if plain else "the project's directory"
+
+
+def _there(line: str, lockfile: str) -> str:
+    directory = _directory(lockfile)
+    return f"{line}  # in {directory}" if directory else line
 
 
 def _describe(change: dict[str, Any], path: str | None) -> str:
@@ -566,19 +625,24 @@ def _describe(change: dict[str, Any], path: str | None) -> str:
     }.get(change["action"], f"Set {name} to {version} in {where}")
 
 
-def build(edits: list[dict[str, Any]], files: dict[str, str], tools: dict[str, str]) -> Patch:
+def build(
+    edits: list[dict[str, Any]],
+    files: dict[str, str],
+    tools: dict[str, str],
+    gems: Iterable[str] = (),
+) -> Patch:
+    """`gems` are all that the simulation moves, also those that only follow another one."""
     patch = Patch()
     edited = dict(files)
     commands: dict[str, None] = {}
-    composer: dict[str, dict[str, None]] = {}  # lockfile -> changed packages
+    composer: dict[str, dict[str, None]] = {}  # directory -> changed packages
     locks: dict[str, dict[str, None]] = {}  # the same for Gradle
+    bundler: dict[str, dict[str, None]] = {}  # and for Bundler, by lockfile
+    classic: dict[str, dict[str, None]] = {}  # and for lockfiles of Yarn 1
     rewritten: set[str] = set()  # Gradle lockfiles that lose packages
 
     def command(tool: str, lockfile: str, template: str, change: dict[str, Any]) -> None:
-        directory = posixpath.dirname(lockfile)
-        # Names and paths come from the repository, so only plain ones reach a command.
-        if directory and not re.fullmatch(r"[\w./@-]+", directory):
-            directory = "the project's directory"
+        directory = _directory(lockfile)
         names = [change["name"], change.get("new_name")]
         if tool == "swiftpm":
             names = [str(n).rpartition("/")[2] for n in names if n]
@@ -587,15 +651,34 @@ def build(edits: list[dict[str, Any]], files: dict[str, str], tools: dict[str, s
         ):
             template = template.replace("dart pub", "flutter pub")
         name = " ".join(n for n in names if n)
-        if tool == "composer" and template == _REFRESH[tool]:
-            # Composer refuses to update some packages while others no longer match the lock.
-            name = " ".join(composer.setdefault(lockfile, {}) | dict.fromkeys(name.split()))
-            composer[lockfile] = dict.fromkeys(name.split())
-            for old in [c for c in commands if c.startswith("composer update") and _ALL in c]:
-                if old.partition("  # in ")[2] == directory:
-                    del commands[old]
-        line = template.format(name=name, version=change.get("version"))
-        commands[f"{line}  # in {directory}" if directory else line] = None
+        if tool == "composer":
+            # Composer refuses to update some packages while others no longer match the lock or
+            # hold them back, so all go into one command.
+            if template == _REFRESH_ONE[tool]:
+                name = f"{name}:{change['version']}"
+            composer.setdefault(directory, {}).update(dict.fromkeys(name.split()))
+            return
+        if tool == "bundler":
+            # `bundle install` keeps locked versions that a changed gem no longer accepts, and
+            # `bundle update` refuses gems that are not locked yet.
+            locked = change["action"] not in ("remove", "replace")
+            bundler.setdefault(lockfile, {}).update({change["name"]: None} if locked else {})
+            return
+        commands[_there(template.format(name=name, version=change.get("version")), lockfile)] = None
+
+    # npm keeps an old copy if it gets an override for one range next to one for every range.
+    everywhere = {
+        (e["lockfile"], e["project"], e["name"], e["version"])
+        for e in edits
+        if e["action"] == "override" and e["ecosystem"] == "npm" and not e.get("old_spec")
+    }
+    edits = [
+        e
+        for e in edits
+        if e["action"] != "override"
+        or not e.get("old_spec")
+        or (e["lockfile"], e["project"], e["name"], e["version"]) not in everywhere
+    ]
 
     # Maven's were tried one after the other, and a later one may build on an override.
     ordered = sorted(edits, key=lambda e: e["action"] == "override" and e["ecosystem"] != "maven")
@@ -626,6 +709,9 @@ def build(edits: list[dict[str, Any]], files: dict[str, str], tools: dict[str, s
         if change["action"] == "refresh":
             if tool == "swiftpm" and path not in files:  # Xcode keeps the versions elsewhere
                 patch.manual.append(f"Update {change['name']} to {change['version']} in Xcode")
+            elif tool == "yarn" and "# yarn lockfile v1" in files.get(change["lockfile"], "")[:500]:
+                # Its `yarn upgrade` succeeds for an indirect package, but changes nothing.
+                classic.setdefault(change["lockfile"], {})[change["name"]] = None
             elif tool in _REFRESH_ONE:
                 command(tool, change["lockfile"], _REFRESH_ONE[tool], change)
             else:
@@ -634,6 +720,9 @@ def build(edits: list[dict[str, Any]], files: dict[str, str], tools: dict[str, s
         try:
             if path is None or path not in edited:
                 raise _CannotEdit
+            if tool == "pnpm" and change["action"] == "override":
+                path = _pnpm_place(path, files)
+                edited.setdefault(path, "")
             if tool in _DECLARED:
                 own = beside(change["ecosystem"], change["lockfile"], files)
                 edited |= edit(edited, own, change, updated_spec)
@@ -647,7 +736,7 @@ def build(edits: list[dict[str, Any]], files: dict[str, str], tools: dict[str, s
                 edited |= edit_gradle(edited, change)
             else:
                 edited[path] = _editor(path, tool)(edited[path], change)
-        except (_CannotEdit, ValueError, KeyError, TypeError, RecursionError):
+        except (_CannotEdit, ValueError, KeyError, TypeError, RecursionError, yaml.YAMLError):
             patch.manual.append(_describe(change, path))
             continue
         if tool in _REFRESH:
@@ -665,17 +754,31 @@ def build(edits: list[dict[str, Any]], files: dict[str, str], tools: dict[str, s
                 where = posixpath.join(min(above, key=len), "x") if above else where
             command(tool, where, template, change)
 
+    for lockfile, names in classic.items():
+        patch.manual.append(
+            f"Delete the entries of these packages from {lockfile}, then run yarn install, which "
+            f"adds them again in the newest version that fits: {', '.join(names)}"
+        )
+    for directory, names in composer.items():
+        line = _REFRESH["composer"].format(name=" ".join(names))
+        commands[f"{line}  # in {directory}" if directory else line] = None
+    for lockfile, names in bundler.items():
+        # --conservative keeps every gem that is not named, also one that has to follow another.
+        locked = set(_LOCKED_GEM.findall(files.get(lockfile, "")))
+        names |= {g: None for g in gems if names and g in locked and valid_name("rubygems", g)}
+        line = f"bundle update {' '.join(names)} --conservative" if names else _REFRESH["bundler"]
+        commands[_there(line, lockfile)] = None
     for lockfile, names in locks.items():
         # Only the named packages, so that ranges do not move others as well.
         only = "--write-locks" if lockfile in rewritten else f"--update-locks {','.join(names)}"
         command("gradle", lockfile, f"gradle dependencies {only}", {"name": ""})
 
     chunks = []
-    for path in sorted(files):
-        if edited[path] == files[path]:
+    for path in sorted(edited):
+        if edited[path] == files.get(path, ""):
             continue
         patch.files.append(path)
-        chunks += _diff(path, files[path], edited[path])
+        chunks += _diff(path, files.get(path), edited[path])
     patch.diff = "".join(chunks)
     # Whole-lockfile refreshes first, then single packages.
     patch.commands = sorted(
@@ -686,10 +789,11 @@ def build(edits: list[dict[str, Any]], files: dict[str, str], tools: dict[str, s
     return patch
 
 
-def _diff(path: str, before: str, after: str) -> list[str]:
+def _diff(path: str, before: str | None, after: str) -> list[str]:
     out = []
     # Split only at \n: other characters Python treats as line ends are not for Git.
-    a, b = (re.findall(r"[^\n]*\n|[^\n]+$", t) for t in (before, after))
-    for line in difflib.unified_diff(a, b, f"a/{path}", f"b/{path}"):
+    a, b = (re.findall(r"[^\n]*\n|[^\n]+$", t) for t in (before or "", after))
+    was = "/dev/null" if before is None else f"a/{path}"
+    for line in difflib.unified_diff(a, b, was, f"b/{path}"):
         out.append(line if line.endswith("\n") else f"{line}\n\\ No newline at end of file\n")
     return out

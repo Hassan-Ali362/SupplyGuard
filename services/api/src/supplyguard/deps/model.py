@@ -31,6 +31,9 @@ class Package:
     optional: bool = False
     license: str | None = None
     integrity: str | None = None
+    # npm: key of the package whose download contains this one, so that only a newer version
+    # of that package can change it.
+    inside: str | None = None
 
 
 @dataclass(frozen=True)

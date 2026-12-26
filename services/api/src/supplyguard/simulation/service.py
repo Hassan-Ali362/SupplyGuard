@@ -15,7 +15,9 @@ from sqlalchemy.orm import Session
 
 from supplyguard.config import get_settings
 from supplyguard.db import session_scope
-from supplyguard.deps.graph import Ident, Node, ScanGraph
+from supplyguard.deps.graph import Ident, Node, ScanGraph, contained
+from supplyguard.deps.model import LockfileError
+from supplyguard.deps.npm import parse_package_lock
 from supplyguard.deps.nuget import PROJECT_FILES, SHARED
 from supplyguard.ingestion import IngestionError
 from supplyguard.ingestion.zip_safety import Limits, read_texts
@@ -617,6 +619,26 @@ def _runtimes(scan: Scan, tools: dict[str, str]) -> dict[str, list[str]]:
     }
 
 
+def _add_contained(engine: Engine, scan: Scan, tools: dict[str, str]) -> None:
+    """Tells the engine which npm packages come inside others and cannot be changed alone."""
+    lockfiles = [path for path, tool in tools.items() if tool == "npm"]
+    if not lockfiles:
+        return
+    try:
+        files = _source_files(scan, *{posixpath.basename(path) for path in lockfiles})
+        for path in lockfiles:
+            if path in files:
+                pairs, loose = contained(parse_package_lock(files[path], path, None))
+                for pair, owners in pairs.items():
+                    engine.contained.setdefault(pair, set()).update(owners)
+                engine.loose |= loose
+    except (InvalidChange, LockfileError):
+        engine.uncertain.append(
+            "The lockfile is no longer available, so packages that contain copies of others "
+            "were not recognised"
+        )
+
+
 def _declared(scan: Scan, tools: dict[str, str], eco: str) -> dict[str, dict[str, str | None]]:
     """What the projects ask for themselves, by lockfile."""
     manifest = declared.FILES[eco]
@@ -711,6 +733,7 @@ def simulate(db: Session, sim: Simulation, registry: Registry) -> dict[str, Any]
         open_declared=lambda eco: _declared(scan, tools, eco),
         runtimes=_runtimes(scan, tools),
     )
+    _add_contained(engine, scan, tools)
     outcomes = _apply(db, engine, sim.changes, ids, known, records)
     engine.finish()
     engine.unfill()

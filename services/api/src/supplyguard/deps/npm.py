@@ -93,6 +93,7 @@ def _build(graph: LockGraph, entries: dict[str, Any], lock_name: str | None) -> 
                 optional=bool(entry.get("optional")),
                 license=_license(entry.get("license")),
                 integrity=entry.get("integrity"),
+                inside=_container(entries, key),
             )
         )
 
@@ -136,6 +137,15 @@ def _build(graph: LockGraph, entries: dict[str, Any], lock_name: str | None) -> 
             graph.link("", key, "prod", "workspace")
 
 
+def _container(entries: dict[str, Any], key: str) -> str | None:
+    """The package that has this one in its download. What the project itself bundles is
+    installed like anything else."""
+    start = key
+    while key and isinstance(entries.get(key), dict) and entries[key].get("inBundle"):
+        key = key[: at - 1] if (at := key.rfind(f"/{_NM}") + 1) else ""
+    return key if key and key != start else None
+
+
 def _license(value: Any) -> str | None:
     if isinstance(value, str):
         return value[:256]
@@ -166,6 +176,7 @@ def _v1_to_paths(data: dict[str, Any], package_json: dict[str, Any] | None) -> d
                 "resolved": info.get("resolved"),
                 "integrity": info.get("integrity"),
                 "optional": info.get("optional"),
+                "inBundle": info.get("bundled"),
                 "dependencies": info.get("requires") or {},
             }
             if isinstance(info.get("dependencies"), dict):

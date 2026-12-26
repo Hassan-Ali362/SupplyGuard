@@ -6,8 +6,9 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from supplyguard.deps.graph import merge
+from supplyguard.deps.graph import contained, merge
 from supplyguard.deps.model import LockGraph, Package
+from supplyguard.deps.npm import parse_package_lock
 from supplyguard.simulation import patch, ranges
 from supplyguard.simulation.engine import Engine, InvalidChange, updated_spec
 from supplyguard.simulation.registry import PackageNotFound, Registry, RegistryUnavailable
@@ -381,6 +382,69 @@ def test_fix_prefers_ranges_then_override_then_gives_up(registry: FakeRegistry) 
     assert out["reason"] == "No later version without these advisories is published"
 
 
+@pytest.mark.parametrize("old_format", [False, True])
+def test_copies_inside_other_packages_stay(registry: FakeRegistry, old_format: bool) -> None:
+    """npm: nyc brings its own lodash, which no override can change."""
+    if old_format:
+        inner = {"lodash": {"version": "4.0.0", "bundled": True}}
+        data = {
+            "lockfileVersion": 1,
+            "dependencies": {
+                "nyc": {"version": "7.0.0", "requires": {"lodash": "^4"}, "dependencies": inner},
+                "lodash": {"version": "4.0.0"},
+                "web": {"version": "1.0.0", "requires": {"lodash": "4.0.0"}},
+            },
+        }
+    else:
+        data = {
+            "lockfileVersion": 3,
+            "packages": {
+                "": {"name": "p", "dependencies": {"nyc": "7", "web": "1", "own": "1"}},
+                "node_modules/nyc": {"version": "7.0.0", "dependencies": {"lodash": "^4"}},
+                "node_modules/nyc/node_modules/lodash": {"version": "4.0.0", "inBundle": True},
+                "node_modules/lodash": {"version": "4.0.0"},
+                "node_modules/web": {"version": "1.0.0", "dependencies": {"lodash": "4.0.0"}},
+                # What the project itself bundles is installed like anything else.
+                "node_modules/own": {"version": "1.0.0", "inBundle": True},
+            },
+        }
+    lock = parse_package_lock(json.dumps(data), "package-lock.json", None)
+    assert [k for k, p in lock.packages.items() if p.inside] == [
+        "node_modules/nyc/node_modules/lodash"
+    ]
+    registry.npm["lodash"] = {"4.0.0": {}, "4.1.0": {}}
+    registry.npm["nyc"] = {
+        "7.0.0": {"dependencies": {"lodash": "^4"}},
+        "8.0.0": {"dependencies": {"lodash": "^4"}, "bundleDependencies": ["lodash"]},
+    }
+
+    def engine() -> Engine:
+        pairs, loose = contained(lock)
+        tools = {"package-lock.json": "npm"}
+        return Engine(merge([lock]), registry.open(), tools, contained=pairs, loose=loose)
+
+    old = ("lodash", "4.0.0", False, False, "npm")
+    nyc = ("nyc", "7.0.0", False, False, "npm")
+    e = engine()
+    assert e.fix(old, lambda v: v == "4.0.0")["to"] == "4.1.0"  # the one that web uses
+    e.finish()
+    assert (nyc, old) in e.graph.edges and len(e._versions("npm", "lodash", {lock.lockfile})) == 2
+    assert any("nyc@7.0.0 contains a copy" in c.message for c in e.conflicts)
+
+    e = engine()  # without web, only the copy is left
+    e.remove(("web", "1.0.0", False, False, "npm"))
+    e.finish()
+    out = e.fix(old, lambda v: v == "4.0.0")
+    assert out["to"] is None and "only a newer nyc" in out["reason"]
+    e.remove(old)
+    assert old in e.finish().nodes
+    e.upgrade(nyc, "8.0.0")  # takes its old copy along, and brings a new one
+    e.finish()
+    assert any("nyc@8.0.0 contains copies of 1 packages" in u for u in e.uncertain)
+    inner = next(c for p, c in e.graph.edges if p[0] == "nyc")
+    assert "nyc@8.0.0 contains" in e.fix(inner, lambda v: v == inner[1])["reason"]
+
+
 def test_only_demanding_runtimes_are_reported() -> None:
     from supplyguard.simulation.service import _demanding
 
@@ -440,6 +504,81 @@ def test_package_json_patch() -> None:
     assert '-  "scripts"' not in out.diff
     assert out.commands == ["npm install", "npm update leaf"]
     assert len(out.manual) == 1  # never put into a command
+
+
+def test_no_npm_override_for_one_range_next_to_the_same_for_all() -> None:
+    """npm keeps the old copy when it gets both."""
+    edits = [
+        _edit("override", "leaf", "package-lock.json", old_spec="~1.0.0", version="2.0.0"),
+        _edit("override", "leaf", "package-lock.json", old_spec="~1.1.0", version="1.1.9"),
+        _edit("override", "leaf", "package-lock.json", version="2.0.0"),
+        _edit("override", "twig", "package-lock.json", old_spec="~1.0.0", version="2.0.0"),
+    ]
+    out = patch.build(edits, {"package.json": "{}"}, {"package-lock.json": "npm"})
+    keys = [x.split(":")[0].strip('+ "') for x in out.diff.splitlines() if "@" in x or "leaf" in x]
+    assert [k for k in keys if k[:4] in ("leaf", "twig")] == ["leaf@~1.1.0", "leaf", "twig@~1.0.0"]
+
+
+def test_pnpm_overrides_go_where_that_version_reads_them() -> None:
+    """From version 11 on, pnpm ignores those in package.json."""
+    edits = [
+        _edit("override", "leaf", "web/pnpm-lock.yaml", old_spec="~1.0.0", version="2.0.0"),
+        _edit("override", "@a/b", "web/pnpm-lock.yaml", version="1.2.3"),
+    ]
+    tools, manifest, own = (
+        {"web/pnpm-lock.yaml": "pnpm"},
+        "web/package.json",
+        "web/pnpm-workspace.yaml",
+    )
+
+    def made(package: str, settings: str | None = None) -> patch.Patch:
+        files = {manifest: package} | ({} if settings is None else {own: settings})
+        return patch.build(edits, files, tools)
+
+    out = made("{}")
+    assert out.diff == (
+        f"--- /dev/null\n+++ b/{own}\n@@ -0,0 +1,3 @@\n"
+        '+overrides:\n+  "@a/b": "1.2.3"\n+  "leaf@~1.0.0": "2.0.0"\n'
+    )
+    assert out.commands == ["pnpm install  # in web"]
+    text = "packages:\r\n  - apps/*  # all\r\noverrides:\r\n    # kept\r\n    old: 1.0.0\r\n"
+    out = made('{"packageManager": "pnpm@12.1.0", "pnpm": {"overrides": {}}}', text)
+    assert (
+        out.files == [own] and '+    "@a/b": "1.2.3"\r\n' in out.diff and "\n-" not in out.diff[4:]
+    )
+    assert made("{}", "packages: [a]").files == [own]
+    for settings in (
+        "overrides: {old: 1.0.0}\n",
+        "overrides:\n  '@a/b': 1.0.0\n  leaf@~1.0.0: 1\n",
+    ):
+        out = made("{}", settings)
+        assert out.diff == "" and len(out.manual) == 2
+    for package in ('{"packageManager": "pnpm@9.15.0"}', '{"pnpm": {"overrides": {"x": "1.0.0"}}}'):
+        assert made(package).files == [manifest]
+
+
+def test_refresh_with_yarn() -> None:
+    """Yarn 1 has no command that updates an indirect package."""
+    edits = [
+        {
+            "action": "refresh",
+            "ecosystem": "npm",
+            "project": "shop",
+            "lockfile": "web/yarn.lock",
+            "name": name,
+            "version": "2.0.0",
+            "kind": "prod",
+        }
+        for name in ("leaf", "@a/b")
+    ]
+    files = {"web/package.json": "{}", "web/yarn.lock": "# AUTOGENERATED\n# yarn lockfile v1\n"}
+    out = patch.build(edits, files, {"web/yarn.lock": "yarn"})
+    assert out.commands == [] and len(out.manual) == 1
+    assert "web/yarn.lock, then run yarn install" in out.manual[0]
+    assert out.manual[0].endswith(": leaf, @a/b")
+    files["web/yarn.lock"] = "__metadata:\n  version: 8\n"
+    out = patch.build(edits, files, {"web/yarn.lock": "yarn"})
+    assert out.commands == ["yarn up -R leaf  # in web", "yarn up -R @a/b  # in web"]
 
 
 @pytest.mark.parametrize("name", ["lodash", "web"])

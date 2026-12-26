@@ -318,8 +318,12 @@ def _build_patch(db: Session, sim: Simulation) -> patch.Patch:
     except IngestionError as exc:
         raise AppError(409, "no_source", "The scanned source could not be read") from exc
     lockfiles = ((scan.summary or {}).get("dependencies") or {}).get("lockfiles", [])
+    changed = sim.result["packages"]["changed"]["items"]
     return patch.build(
-        sim.result["edits"], files, {f["path"]: f.get("tool", "") for f in lockfiles}
+        sim.result["edits"],
+        files,
+        {f["path"]: f.get("tool", "") for f in lockfiles},
+        [p["name"] for p in changed if p["ecosystem"] == "rubygems"],
     )
 
 

@@ -113,6 +113,10 @@ class Engine:
     open_declared: "Callable[[str], dict[str, dict[str, str | None]]] | None" = None
     # lockfile -> the PHP, Ruby or Dart versions its project allows, where it says so
     runtimes: dict[str, list[str]] = field(default_factory=dict)
+    # npm: (parent, child) -> the packages whose download contains that child, and the pairs
+    # where the parent also uses one that is installed on its own (deps/graph.py).
+    contained: dict[tuple[Ident, Ident], set[Ident]] = field(default_factory=dict)
+    loose: set[tuple[Ident, Ident]] = field(default_factory=set)
     edits: list[ManifestEdit] = field(default_factory=list)
     conflicts: list[Conflict] = field(default_factory=list)
     uncertain: list[str] = field(default_factory=list)
@@ -140,6 +144,11 @@ class Engine:
 
     def _children(self, ident: Ident) -> list[Ident]:
         return [c for p, c in self.graph.edges if p == ident]
+
+    def _container(self, parent: Ident, child: Ident) -> Node | None:
+        """The installed package that brings this child in its own download, if one does."""
+        owners = sorted(self.contained.get((parent, child), ()))
+        return next((self.graph.nodes[o] for o in owners if o in self.graph.nodes), None)
 
     def _versions(self, ecosystem: str, name: str, sources: set[str]) -> list[Node]:
         """Installed versions, newest first, in the given lockfiles only: separate projects
@@ -682,6 +691,10 @@ class Engine:
                 self._edit("remove", parent, node, kind, spec)
         for parent_id in self._parents(ident):
             parent = self.graph.nodes[parent_id]
+            if owner := self._container(parent_id, ident):
+                message = f"Still installed, because {owner.label} contains a copy"
+                self._conflict(node.label, parent.label, None, message)
+                continue
             by = "an unrecorded package" if parent.first_party else parent.label
             if own:
                 message = f"Still installed, because {by} needs it"
@@ -742,9 +755,16 @@ class Engine:
         new, created = self._node(node.ecosystem, node.name, version, node.sources)
         forced: list[str] = []
         accepted_by_others = declared = False
+        copies: dict[tuple[Ident, Ident], tuple[str, str | None]] = {}
         for parent_id in self._parents(ident):
             parent = self.graph.nodes[parent_id]
             kind, spec = self.graph.edges[(parent_id, ident)]
+            if owner := self._container(parent_id, ident):
+                message = f"{owner.label} contains a copy of {node.label}, which stays"
+                self._conflict(node.name, owner.label, None, message)
+                if (parent_id, ident) not in self.loose:
+                    continue
+                copies[(parent_id, ident)] = (kind, spec)
             if (
                 parent.first_party
                 and node.ecosystem in _FILLED
@@ -805,6 +825,7 @@ class Engine:
                     wanted,
                     f"Asks for {wanted}, so {node.label} stays installed for it",
                 )
+        self.graph.edges |= copies
         several = (
             len(self._versions(node.ecosystem, node.name, node.sources)) > 2
         )  # besides old and new
@@ -943,6 +964,17 @@ class Engine:
         eco = node.ecosystem
         self._fill(eco)
         out: dict[str, Any] = {"package": node.label, "to": None, "how": None, "reason": None}
+        copies = {
+            p: owner
+            for p in self._parents(ident)
+            if (p, ident) not in self.loose and (owner := self._container(p, ident))
+        }
+        if copies and len(copies) == len(self._parents(ident)):
+            owner = min(copies.values(), key=lambda n: n.label)
+            return out | {
+                "reason": f"{owner.label} contains this copy, so only a newer {owner.name} "
+                "can replace it"
+            }
         try:
             listing = self.registry.listing(eco, node.name)
         except NotSimulated:
@@ -986,7 +1018,7 @@ class Engine:
         others: list[tuple[Node, str | None]] = []
         for parent_id in self._parents(ident):
             parent = self.graph.nodes[parent_id]
-            if not parent.first_party:
+            if not parent.first_party and parent_id not in copies:
                 others.append((parent, self.requirement(parent, node)))
         fitting = [
             v for v in clean if all(ranges.satisfies(eco, v, s) is not False for _, s in others)
@@ -1023,7 +1055,7 @@ class Engine:
             return out | ({"to": reached, "how": how} if reached else {"reason": how})
         if fitting:
             options = fitting = cleanest(fitting)
-            direct = len(others) < len(self._parents(ident))
+            direct = any(self.graph.nodes[p].first_party for p in self._parents(ident))
             version = fitting[-1] if eco in _TAKES_NEWEST and not direct else gentlest(fitting)
             if direct and eco == "rubygems":  # Bundler takes the newest of a "~>" range
                 fitting = [v for v in fitting if not ranges.breaking(eco, version, v)]
@@ -1187,6 +1219,7 @@ class Engine:
     def _expand(self, start: Node, replaces: Node | None) -> None:
         """Resolve what a new package version needs, and what that needs in turn."""
         queue: deque[tuple[Node, Node | None]] = deque([(start, replaces)])
+        inside: dict[Ident, Ident] = {}  # new packages that come in another one's download
         while queue:
             node, old = queue.popleft()
             if node.ident not in self.graph.nodes:
@@ -1199,9 +1232,23 @@ class Engine:
             if node.ecosystem in ("go", "swift"):
                 wanted = self._needed(node, wanted, old)
             self.registry.warm(node.ecosystem, [r.name for r in wanted if _plain(r.spec)])
+            if release.contains:
+                self._note(
+                    f"{node.label} contains copies of {len(release.contains)} packages. The "
+                    "registry does not say in which versions. The newest that fit are shown, but "
+                    "the real ones can be older and have more known vulnerabilities"
+                )
             for need in wanted:
+                owner = inside.get(node.ident)
+                if owner is None and need.name in release.contains:
+                    owner = node.ident
+                before = set(self._children(node.ident)) if owner else set()
                 for resolved, previous in self._resolve(node, need):
                     queue.append((resolved, previous))
+                    if owner:
+                        inside[resolved.ident] = owner
+                for child in set(self._children(node.ident)) - before if owner else ():
+                    self.contained[(node.ident, child)] = {owner}
             for name, spec in release.conflicts.items():
                 for other in self._versions(node.ecosystem, name, node.sources):
                     if ranges.satisfies(node.ecosystem, other.version, spec):

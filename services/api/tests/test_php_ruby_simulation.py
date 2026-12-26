@@ -263,7 +263,15 @@ def test_gems_with_equal_versions_move_with_what_needs_them(
         [e.as_dict() for e in engine.edits], {"Gemfile": RAILS_GEMFILE}, engine.tools
     )
     assert "+gem 'rails', '~> 6.1.7' # web\n" in built.diff
-    assert built.commands == ["bundle install", "bundle update rack --conservative"]
+    assert built.commands == ["bundle update rails rack --conservative"]
+    # The gems that only follow are named as well, or Bundler would keep them and refuse.
+    built = patch.build(
+        [e.as_dict() for e in engine.edits],
+        {"Gemfile": RAILS_GEMFILE, "Gemfile.lock": RAILS_LOCK},
+        engine.tools,
+        ["pack", "view", "rails", "not-locked"],
+    )
+    assert built.commands == ["bundle update rails rack pack view --conservative"]
 
     # Only 7.0 is clean, so the newest 6.1 is as far as it goes, and that is said.
     engine = _bundler(registry)
@@ -364,8 +372,8 @@ def test_composer_patch() -> None:
     ):
         assert line in out.diff
     assert out.commands == [
-        "composer update guzzle/guzzle acme/web new/web phpunit/phpunit --with-all-dependencies",
-        "composer update acme/deep:1.0.1 --with-dependencies",
+        "composer update guzzle/guzzle acme/web new/web phpunit/phpunit acme/deep:1.0.1 "
+        "--with-all-dependencies --minimal-changes --no-security-blocking",
     ]
 
 
@@ -463,6 +471,7 @@ def test_php_and_ruby_end_to_end(
     built = lab.get(f"/api/v1/orgs/{org}/simulations/{out['id']}/patch").json()
     assert '"guzzle/psr7": "^1.8.4"' in built["diff"] and built["files"] == ["php/composer.json"]
     assert built["commands"] == [
-        "composer update guzzle/psr7 --with-all-dependencies  # in php",
+        "composer update guzzle/psr7 --with-all-dependencies --minimal-changes "
+        "--no-security-blocking  # in php",
         "bundle update rack --conservative  # in ruby",
     ]
