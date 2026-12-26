@@ -576,7 +576,7 @@ export interface SimulationResult {
   fixes: {
     package: string;
     to: string | null;
-    how: "declared" | "within_ranges" | "forced" | "gone" | null;
+    how: "declared" | "within_ranges" | "forced" | "managed" | "parent" | "gone" | null;
     reason: string | null;
   }[];
   conflicts: { package: string; required_by: string; spec: string | null; message: string }[];

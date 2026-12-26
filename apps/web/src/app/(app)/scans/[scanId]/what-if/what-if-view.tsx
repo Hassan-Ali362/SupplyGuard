@@ -378,7 +378,7 @@ function ChangeFields({
           Cancel
         </Button>
       </div>
-      {kind === "upgrade" && parents.length ? (
+      {kind === "upgrade" && parents.length && options.ecosystem !== "maven" ? (
         <label className="flex items-start gap-2 text-xs text-muted-foreground">
           <input
             type="checkbox"

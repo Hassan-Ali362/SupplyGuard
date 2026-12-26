@@ -113,6 +113,10 @@ export function FindingView({ findingId }: { findingId: string }) {
 function Remediation({ f }: { f: FindingDetail }) {
   const r = f.remediation;
   const ecosystem = useEcosystems().data?.find((e) => e.id === f.package.ecosystem);
+  // Only Maven projects can be simulated, not Gradle ones.
+  const gradle =
+    f.package.ecosystem === "maven" && !f.evidence.lockfiles.some((path) => path.endsWith("pom.xml"));
+  const canSimulate = ecosystem?.simulation_supported && !f.evidence.installed && !gradle;
   return (
     <Section
       title="Remediation"
@@ -125,14 +129,14 @@ function Remediation({ f }: { f: FindingDetail }) {
           >
             Ask the AI analyst
           </Link>
-          {f.evidence.installed || !ecosystem?.simulation_supported ? null : (
-          <Link
-            href={`/scans/${f.scan_id}/what-if?package=${f.dependency_id}`}
-            className="text-signal hover:underline"
-          >
-            Simulate a fix
-          </Link>
-          )}
+          {canSimulate ? (
+            <Link
+              href={`/scans/${f.scan_id}/what-if?package=${f.dependency_id}`}
+              className="text-signal hover:underline"
+            >
+              Simulate a fix
+            </Link>
+          ) : null}
         </span>
       }
     >
