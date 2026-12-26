@@ -180,7 +180,130 @@ def maven(version: str, spec: str) -> bool | None:
     return False
 
 
-_CHECKS = {"npm": npm, "pypi": pypi, "cargo": cargo, "go": go, "maven": maven}
+_COMPOSER_PART = re.compile(r"(\^|~|>=|<=|!=|<>|==|>|<|=)?\s*([^\s,<>=^~!]+)")
+_NUMBERS = re.compile(r"v?(\d+)(?:\.(\d+|[x*]))?(?:\.(\d+|[x*]))?(?:\.(\d+|[x*]))?", re.I)
+
+
+def _composer_bounds(op: str, text: str) -> list[tuple[str, tuple]] | None:
+    text = re.sub(r"@\w+$", "", text)  # "^1.0@dev" only allows less stable versions
+    if text in ("*", "x", ""):
+        return []
+    core = _NUMBERS.match(text)
+    if core is None:
+        return None
+    parts = [p for p in core.groups() if p is not None]
+    wild = next((i for i, p in enumerate(parts) if p in "xX*"), None)
+    numbers = [int(p) for p in parts[:wild]]
+
+    def at(values: list[int]) -> tuple:
+        """The lowest version with these numbers, below its own pre-releases."""
+        return versions.parse_composer(".".join(map(str, values)) + "-dev") or ()
+
+    def after(position: int) -> tuple:
+        return at([*numbers[: position - 1], numbers[position - 1] + 1])
+
+    if wild == 0:
+        return []
+    if wild is not None:
+        return [(">=", at(numbers)), ("<", after(wild))] if op in ("", "=", "==") else None
+    exact = versions.parse_composer(text)
+    if exact is None:
+        return None
+    low = at(numbers) if core.end() == len(text) else exact
+    if op == "^":
+        first = next((i for i, n in enumerate(numbers[:3]) if n), len(numbers[:3]) - 1)
+        return [(">=", low), ("<", after(first + 1))]
+    if op == "~":
+        return [(">=", low), ("<", after(max(1, len(numbers) - 1)))]
+    if op in (">=", "<"):
+        return [(op, low)]
+    return [({"": "=", "==": "=", "<>": "!="}.get(op, op), exact)]
+
+
+def packagist(version: str, spec: str) -> bool | None:
+    installed = versions.parse_composer(version)
+    if installed is None:
+        return None
+    unknown = False
+    for alternative in re.split(r"\|\|?", spec):
+        alternative = re.split(r"\s+as\s+", alternative.strip())[0].partition("#")[0]
+        if alternative.lower().startswith("dev-") or alternative.lower().endswith(".x-dev"):
+            continue  # a branch, never a released version
+        bounds: list[tuple[str, tuple]] | None = []
+        if " - " in alternative:
+            first, _, last = alternative.partition(" - ")
+            low = _composer_bounds(">=", first.strip())
+            partial = re.fullmatch(r"v?\d+(\.\d+)?", last.strip())
+            high = (
+                _composer_bounds("", f"{last.strip()}.*")
+                if partial
+                else _composer_bounds("<=", last.strip())
+            )
+            bounds = None if low is None or high is None else low + high[-1:]
+        elif _COMPOSER_PART.sub("", alternative).strip(" ,"):
+            bounds = None
+        else:
+            for op, text in _COMPOSER_PART.findall(alternative):
+                part = _composer_bounds(op, text)
+                bounds = None if part is None or bounds is None else bounds + part
+        if bounds is None:
+            unknown = True
+        elif all(_compare(installed, op, bound) for op, bound in bounds):
+            return True
+    return None if unknown else False
+
+
+def _compare(version: tuple, op: str, other: tuple) -> bool:
+    return {
+        "=": version == other,
+        "!=": version != other,
+        ">": version > other,
+        ">=": version >= other,
+        "<": version < other,
+        "<=": version <= other,
+    }[op]
+
+
+def _gem_release(version: str) -> list[str]:
+    """The numbers before any letter: 2.0.0.rc1 belongs to 2.0.0."""
+    parts = version.replace("-", ".pre.").split(".")
+    return parts[: next((i for i, p in enumerate(parts) if not p.isdigit()), len(parts))]
+
+
+def rubygems(version: str, spec: str) -> bool | None:
+    """Every part has to hold: "~> 1.4, >= 1.4.2"."""
+    installed = versions.parse_gem(version)
+    if installed is None:
+        return None
+    for part in filter(None, (p.strip() for p in spec.split(","))):
+        m = re.fullmatch(r"(~>|>=|<=|!=|=|>|<)?\s*(\S+)", part)
+        wanted = versions.parse_gem(m.group(2)) if m else None
+        if m is None or wanted is None:
+            return None
+        op = m.group(1) or "="
+        if op == "~>":
+            numbers = _gem_release(m.group(2))
+            numbers = numbers[:-1] or numbers
+            above = versions.parse_gem(".".join([*numbers[:-1], str(int(numbers[-1]) + 1)]))
+            release = versions.parse_gem(".".join(_gem_release(version)))
+            if above is None or release is None:
+                return None
+            if installed < wanted or release >= above:
+                return False
+        elif not _compare(installed, op, wanted):
+            return False
+    return True
+
+
+_CHECKS = {
+    "npm": npm,
+    "pypi": pypi,
+    "cargo": cargo,
+    "go": go,
+    "maven": maven,
+    "packagist": packagist,
+    "rubygems": rubygems,
+}
 
 
 def satisfies(ecosystem: str, version: str, spec: str | None) -> bool | None:
@@ -195,6 +318,10 @@ def order_key(ecosystem: str, version: str):  # noqa: ANN201
         return pep440.parse(version) or pep440.ZERO
     if ecosystem == "maven":
         return versions.parse_maven(version) or versions.MAVEN_ZERO
+    if ecosystem == "packagist":
+        return versions.parse_composer(version) or versions.COMPOSER_ZERO
+    if ecosystem == "rubygems":
+        return versions.parse_gem(version) or versions.GEM_ZERO
     return semver.parse(version) or Version(0, 0, 0, _LOWEST)
 
 
@@ -216,6 +343,11 @@ def maven_variant(version: str) -> str:
 def is_prerelease(ecosystem: str, version: str) -> bool:
     if ecosystem == "maven":
         return bool(_MAVEN_PRE.search(version))
+    if ecosystem == "packagist":
+        composer = versions.parse_composer(version)
+        return composer is None or composer[1] < 4 or composer[3] == 0
+    if ecosystem == "rubygems":
+        return re.search(r"[A-Za-z]", version) is not None
     if ecosystem == "pypi":
         parsed = pep440.parse(version)
         return parsed is not None and parsed.is_prerelease
@@ -228,11 +360,11 @@ def breaking(ecosystem: str, old: str, new: str) -> bool | None:
     if ecosystem == "pypi":
         a, b = pep440.parse(old), pep440.parse(new)
         return None if a is None or b is None else a.major != b.major
-    if ecosystem == "maven":
+    if ecosystem in ("maven", "packagist", "rubygems"):
         # Versions may have any number of parts, so only the first two are compared.
         before, after = (
             tuple(int(p or 0) for p in m.groups())
-            if (m := re.match(r"(\d+)(?:\.(\d+))?", v))
+            if (m := re.match(r"v?(\d+)(?:\.(\d+))?", v))
             else None
             for v in (old, new)
         )

@@ -33,6 +33,10 @@ _NAMES = {
     "go": re.compile(r"^[A-Za-z0-9][A-Za-z0-9._~/-]*$"),
     "maven": re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]*:[A-Za-z0-9_][A-Za-z0-9_.-]*$"),
 }
+_NAMES |= {
+    "packagist": re.compile(r"^[a-z0-9][a-z0-9_.-]*/[a-z0-9][a-z0-9_.-]*$"),
+    "rubygems": re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]*$"),
+}
 _VERSION = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.+!_-]{0,127}$")
 
 
@@ -61,6 +65,9 @@ class Release:
     runtime: str | None = None  # e.g. "node >=18"
     deprecated: str | None = None
     install_script: bool = False
+    # Composer: packages this one stands in for, and ones it refuses to be installed with.
+    provides: dict[str, str] = field(default_factory=dict)
+    conflicts: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass
@@ -166,6 +173,8 @@ class Registry:
             "cargo": self._cargo_listing,
             "go": self._go_listing,
             "maven": self._maven_listing,
+            "packagist": self._packagist_listing,
+            "rubygems": self._gem_listing,
         }[ecosystem]
         listing: Listing = self._cached(("list", ecosystem, name), lambda: load(name))
         return listing
@@ -179,6 +188,8 @@ class Registry:
             "cargo": self._cargo_release,
             "go": self._go_release,
             "maven": self._maven_release,
+            "packagist": self._packagist_release,
+            "rubygems": self._gem_release,
         }[ecosystem]
         release: Release = self._cached(
             ("release", ecosystem, name, version), lambda: load(name, version)
@@ -223,6 +234,12 @@ class Registry:
                     return text
                 text = _text(info.get("license"), 256)
                 return text if text and len(text) <= 64 and "\n" not in text else None
+            if ecosystem == "packagist":
+                return _joined(self._packagist_entry(name, version).get("license"))
+            if ecosystem == "rubygems":
+                url = "https://rubygems.org/api/v2/rubygems/"
+                path = f"{quote(name, safe='')}/versions/{quote(version, safe='')}.json"
+                return _joined(self._json(url + path).get("licenses"))
         except (RegistryUnavailable, PackageNotFound):
             return None
         return None
@@ -263,6 +280,94 @@ class Registry:
         text = self.maven_pom(*name.split(":"), version)
         moved = re.search(r"<relocation>(.*?)</relocation>", text, re.S)
         return Release(name, version, deprecated="moved to a new name" if moved else None)
+
+    # -- Packagist ---------------------------------------------------------------------
+
+    def _packagist(self, name: str) -> dict[str, dict[str, Any]]:
+        def load() -> dict[str, dict[str, Any]]:
+            found = self._json(f"https://repo.packagist.org/p2/{quote(name)}.json").get("packages")
+            entries = found.get(name) if isinstance(found, dict) else None
+            out: dict[str, dict[str, Any]] = {}
+            full: dict[str, Any] = {}
+            # Each entry only holds what differs from the one before it.
+            for entry in entries if isinstance(entries, list) else ():
+                full = {k: v for k, v in (full | entry).items() if v != "__unset"}
+                out[str(full.get("version"))] = full
+            return out
+
+        return self._cached(("packagist", name), load)
+
+    def _packagist_entry(self, name: str, version: str) -> dict[str, Any]:
+        entries = self._packagist(name)
+        for written in (version, f"v{version}", version.removeprefix("v")):
+            if written in entries:
+                return entries[written]
+        raise PackageNotFound(f"{name}@{version}")
+
+    def _packagist_listing(self, name: str) -> Listing:
+        return _listing("packagist", self._packagist(name))
+
+    def _packagist_release(self, name: str, version: str) -> Release:
+        entry = self._packagist_entry(name, version)
+
+        def packages(field_name: str) -> dict[str, str]:
+            value = entry.get(field_name)
+            return {
+                str(k).lower(): version if v == "self.version" else str(v)
+                for k, v in (value.items() if isinstance(value, dict) else ())
+                if "/" in str(k)  # not PHP itself or an extension
+            }
+
+        needs = entry.get("require")
+        php = _text(needs.get("php")) if isinstance(needs, dict) else None
+        abandoned = entry.get("abandoned")
+        instead = f"; use {abandoned[:200]}" if isinstance(abandoned, str) and abandoned else ""
+        return Release(
+            name,
+            version,
+            [Requires(k, v) for k, v in packages("require").items()],
+            runtime=f"PHP {php}" if php else None,
+            deprecated=f"abandoned{instead}" if abandoned else None,
+            install_script=entry.get("type") == "composer-plugin",
+            provides=packages("provide") | packages("replace"),
+            conflicts=packages("conflict"),
+        )
+
+    # -- RubyGems ----------------------------------------------------------------------
+
+    def _gem(self, name: str) -> dict[str, tuple[str, str]]:
+        """What Bundler reads itself: one line per version, "1.0 dep:~> 1&< 2|ruby:>= 3"."""
+
+        def load() -> dict[str, tuple[str, str]]:
+            text = self._get(f"https://index.rubygems.org/info/{quote(name, safe='')}", "*/*")
+            out: dict[str, tuple[str, str]] = {}
+            for line in text.decode("utf-8", "replace").splitlines():
+                m = re.fullmatch(r"([0-9][^\s-]*)(?:-(\S+))? ([^|]*)\|(.*)", line)
+                if m is None:
+                    continue
+                version, platform, needs, about = m.groups()
+                # The build for every platform counts, else the one for Linux.
+                if platform is None or ("linux" in platform and version not in out):
+                    out[version] = (needs.strip(), about)
+            return out
+
+        return self._cached(("gem", name), load)
+
+    def _gem_listing(self, name: str) -> Listing:
+        return _listing("rubygems", self._gem(name))
+
+    def _gem_release(self, name: str, version: str) -> Release:
+        entry = self._gem(name).get(version)
+        if entry is None:
+            raise PackageNotFound(f"{name}@{version}")
+        requires = []
+        for need in filter(None, entry[0].split(",")):
+            other, _, spec = need.partition(":")
+            if other != "bundler":  # Bundler itself is never part of a lockfile
+                requires.append(Requires(other, spec.replace("&", ", ") or None))
+        ruby = re.search(r"(?:^|,)ruby:([^,]+)", entry[1])
+        runtime = f"Ruby {ruby.group(1).replace('&', ', ')}" if ruby else None
+        return Release(name, version, requires, runtime=runtime)
 
     # -- npm ---------------------------------------------------------------------------
 
@@ -437,6 +542,19 @@ class Registry:
             if not graph.packages[e.child].local
         ]
         return Release(name, version, requires)
+
+
+def _listing(ecosystem: str, published: Iterable[str]) -> Listing:
+    versions = sorted(published, key=lambda v: ranges.order_key(ecosystem, v))
+    stable = [v for v in versions if not ranges.is_prerelease(ecosystem, v)]
+    return Listing(versions, (stable or versions or [None])[-1])
+
+
+def _joined(licences: Any) -> str | None:
+    """Several licences mean a choice between them."""
+    if not isinstance(licences, list):
+        return None
+    return _text(" OR ".join(x for x in licences if isinstance(x, str)), 256)
 
 
 def _npm_url(name: str) -> str:
