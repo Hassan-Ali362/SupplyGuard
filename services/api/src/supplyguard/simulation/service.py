@@ -16,6 +16,7 @@ from sqlalchemy.orm import Session
 from supplyguard.config import get_settings
 from supplyguard.db import session_scope
 from supplyguard.deps.graph import Ident, Node, ScanGraph
+from supplyguard.deps.nuget import PROJECT_FILES, SHARED
 from supplyguard.ingestion import IngestionError
 from supplyguard.ingestion.zip_safety import Limits, read_texts
 from supplyguard.intel import advisories
@@ -35,6 +36,7 @@ from supplyguard.scanning.analysis import load_advisories, match_package, pom_fe
 from supplyguard.scoring import risk
 from supplyguard.security.ratelimit import get_redis
 from supplyguard.simulation import ranges
+from supplyguard.simulation.dotnet import LOCKFILE, DotnetProject
 from supplyguard.simulation.engine import Engine, InvalidChange
 from supplyguard.simulation.java import JavaProject, review
 from supplyguard.simulation.registry import PackageNotFound, Registry, RegistryUnavailable
@@ -46,6 +48,7 @@ MAX_LISTED = 300
 MAX_GRAPH_NODES = 200
 MAX_LICENSE_LOOKUPS = 40
 _SECONDS_FOR_FIXES = 120
+_NUGET_REQUESTS = 3000  # long version histories come in several pages
 _POM_REQUESTS = 5000  # a Maven tree takes several small files per package
 
 
@@ -512,11 +515,32 @@ def _fix_severe(
         fresh, _ = _look_up(db, [k for k in _packages(engine.graph) if k not in known])
         known = known | fresh
         records = _records(db, known)
-    targets = [
-        (depth if (depth := engine.graph.nodes[ident].depth) is not None else 999, ident, found)
-        for ident, found in _severe(engine.graph, known).items()
-    ]
-    for _, ident, _ in sorted(targets, key=lambda t: (t[0], t[1])):
+    tried: set[Ident] = set()
+    for _ in range(2):  # again for problems that came in with the first fixes
+        severe = _severe(engine.graph, known).keys() - tried
+        if not severe:
+            break
+        tried |= severe
+        outcomes += _fix_each(engine, severe, known, records, osv, deadline)
+        engine.finish()
+        fresh, _ = _look_up(db, [k for k in _packages(engine.graph) if k not in known])
+        known = known | fresh
+        records = _records(db, known)
+    return outcomes
+
+
+def _fix_each(
+    engine: Engine,
+    severe: set[Ident],
+    known: dict[Key, list[Known]],
+    records: dict[str, dict[str, Any]],
+    osv: OsvClient,
+    deadline: float,
+) -> list[dict[str, Any]]:
+    """Fixes packages one by one, those nearest the project first."""
+    outcomes: list[dict[str, Any]] = []
+    depth = {i: d if (d := engine.graph.nodes[i].depth) is not None else 999 for i in severe}
+    for ident in sorted(severe, key=lambda i: (depth[i], i)):
         engine.finish()
         name, version, ecosystem = ident[0], ident[1], ident[4]
         blank = {"package": f"{name}@{version}", "to": None, "how": None, "reason": None}
@@ -553,6 +577,8 @@ def _fix_severe(
 
 
 def _source_files(scan: Scan, *names: str) -> dict[str, str]:
+    """Files by name, or by ending where it starts with a star."""
+    endings = tuple(n[1:] for n in names if n.startswith("*"))
     storage = get_storage()
     if not scan.archive_key or not storage.exists(scan.archive_key):
         raise InvalidChange("The scanned source, which this change needs, is no longer stored")
@@ -560,7 +586,7 @@ def _source_files(scan: Scan, *names: str) -> dict[str, str]:
         return read_texts(
             storage.local_path(scan.archive_key),
             Limits.from_settings(get_settings()),
-            lambda path: posixpath.basename(path) in names,
+            lambda path: posixpath.basename(path) in names or path.lower().endswith(endings),
         )
     except IngestionError as exc:
         raise InvalidChange("The scanned source could not be read") from exc
@@ -600,6 +626,23 @@ def _open_java(scan: Scan, summary: dict[str, Any], registry: Registry) -> JavaP
     )
 
 
+def _open_dotnet(scan: Scan, summary: dict[str, Any], registry: Registry) -> DotnetProject:
+    """The .NET projects of a scan, from the stored source."""
+    files = _source_files(scan, LOCKFILE, *SHARED, *(f"*{ending}" for ending in PROJECT_FILES))
+    registry.budget += _NUGET_REQUESTS
+    return DotnetProject(
+        files,
+        [
+            f["path"]
+            for f in (summary.get("dependencies") or {}).get("lockfiles", [])
+            if f.get("tool") == "nuget"
+            and f["status"] == "parsed"
+            and not f["path"].endswith("packages.config")
+        ],
+        registry,
+    )
+
+
 def simulate(db: Session, sim: Simulation, registry: Registry) -> dict[str, Any]:
     scan = db.get_one(Scan, sim.scan_id)
     summary = scan.summary or {}
@@ -615,6 +658,7 @@ def simulate(db: Session, sim: Simulation, registry: Registry) -> dict[str, Any]
         registry,
         tools,
         open_java=lambda: _open_java(scan, summary, registry),
+        open_dotnet=lambda: _open_dotnet(scan, summary, registry),
         runtimes=_runtimes(scan, tools),
     )
     outcomes = _apply(db, engine, sim.changes, ids, known, records)

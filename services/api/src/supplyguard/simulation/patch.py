@@ -20,12 +20,15 @@ from packaging.utils import canonicalize_name
 
 from supplyguard.deps.golang import parse_go_mod
 from supplyguard.deps.model import LockfileError
+from supplyguard.deps.nuget import PROJECT_FILES, SHARED
 from supplyguard.simulation.engine import updated_spec
+from supplyguard.simulation.msbuild import edit_project, project_file
 from supplyguard.simulation.pom import edit_pom
 from supplyguard.simulation.registry import valid_name
 
 _NPM_SECTIONS = ("dependencies", "devDependencies", "optionalDependencies", "peerDependencies")
 _COMPOSER_SECTIONS = ("require", "require-dev")
+_SOLUTIONS = (".sln", ".slnx")
 _SAFE_VERSION = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.+!_-]*$")
 _REQUIREMENTS = re.compile(r"(^|/)[^/]*requirements[^/]*\.(txt|in)$|(^|/)requirements/[^/]+\.txt$")
 
@@ -47,6 +50,8 @@ def wanted(path: str) -> bool:
     return (
         name in {*_MANIFESTS.values()}
         or name.endswith(".gemspec")
+        or name in SHARED
+        or name.lower().endswith((*PROJECT_FILES, *_SOLUTIONS))
         or bool(_REQUIREMENTS.search(path))
     )
 
@@ -445,6 +450,7 @@ _REFRESH = {
     # Without names, `composer update` would move every package.
     "composer": f"composer update {{name}} {_ALL}",
     "bundler": "bundle install",
+    "nuget": "dotnet restore",
 }
 _REFRESH_ONE = {
     "npm": "npm update {name}",
@@ -481,6 +487,8 @@ def _manifest_path(change: dict[str, Any], tool: str, files: dict[str, str]) -> 
     lockfile = change["lockfile"]
     if tool in ("pip", "maven"):
         return lockfile
+    if tool == "nuget":
+        return project_file(lockfile, files)
     manifest = _MANIFESTS.get(tool)
     if manifest is None:
         return None
@@ -528,6 +536,8 @@ def _editor(path: str, tool: str) -> Callable[[str, dict[str, Any]], str]:
 def _describe(change: dict[str, Any], path: str | None) -> str:
     where = path or f"the manifest of {change['project']}"
     name, version = change["name"], change.get("version")
+    if change["ecosystem"] == "nuget" and change["action"] == "override":
+        return f"Add a direct reference to {name} {version} in {where}"
     return {
         "remove": f"Remove {name} from {where}",
         "exclude": f"Exclude {name} from {change.get('entry')} in {where}",
@@ -582,7 +592,10 @@ def build(edits: list[dict[str, Any]], files: dict[str, str], tools: dict[str, s
         try:
             if path is None or path not in edited:
                 raise _CannotEdit
-            edited[path] = _editor(path, tool)(edited[path], change)
+            if tool == "nuget":
+                edited |= edit_project(edited, path, change)
+            else:
+                edited[path] = _editor(path, tool)(edited[path], change)
         except (_CannotEdit, ValueError, KeyError, TypeError, RecursionError):
             patch.manual.append(_describe(change, path))
             continue
@@ -592,7 +605,14 @@ def build(edits: list[dict[str, Any]], files: dict[str, str], tools: dict[str, s
                 tops = (p for p in files if posixpath.basename(p) == "pom.xml")
                 above = [p for p in tops if where.startswith(p.removesuffix("pom.xml"))]
                 where = min(above, key=len)
-            command(tool, where, _REFRESH[tool], change)
+            template = _REFRESH[tool]
+            if tool == "nuget":
+                locked = posixpath.basename(where) == "packages.lock.json"
+                template += " --force-evaluate" if locked else ""
+                tops = (posixpath.dirname(p) for p in files if p.lower().endswith(_SOLUTIONS))
+                above = [t for t in tops if not t or where.startswith(f"{t}/")]
+                where = posixpath.join(min(above, key=len), "x") if above else where
+            command(tool, where, template, change)
 
     chunks = []
     for path in sorted(files):

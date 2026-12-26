@@ -20,9 +20,11 @@ from supplyguard.simulation.registry import (
     RegistryUnavailable,
     Release,
     Requires,
+    normal_nuget,
 )
 
 if TYPE_CHECKING:
+    from supplyguard.simulation.dotnet import DotnetProject, _Plan
     from supplyguard.simulation.java import JavaProject
 
 # One version of a package per project; npm can install several side by side, and Cargo
@@ -84,6 +86,8 @@ class Engine:
     tools: dict[str, str]  # lockfile -> tool
     # Reads the project's POM files when the first Maven package is changed.
     open_java: "Callable[[], JavaProject] | None" = None
+    # The same for .NET projects and their lockfiles.
+    open_dotnet: "Callable[[], DotnetProject] | None" = None
     # lockfile -> the PHP or Ruby versions its project allows, where it says so
     runtimes: dict[str, list[str]] = field(default_factory=dict)
     edits: list[ManifestEdit] = field(default_factory=list)
@@ -95,6 +99,8 @@ class Engine:
     _passing: list[tuple[Conflict, Callable[[], bool]]] = field(default_factory=list)
     _java: "JavaProject | None" = None
     _java_error: str | None = None
+    _dotnet: "DotnetProject | None" = None
+    _dotnet_error: str | None = None
 
     def __post_init__(self) -> None:
         self._reachable = {i for i, n in self.graph.nodes.items() if n.depth is not None}
@@ -226,7 +232,8 @@ class Engine:
             except InvalidChange as exc:
                 self._java_error = str(exc)
                 raise
-            if self._maven_part(self.graph) != self._maven_part(java.merged()):
+            poms = self._poms()
+            if _part(self.graph, "maven", poms) != _part(java.merged(), "maven", poms):
                 self._java_error = (
                     "The Java packages can no longer be worked out the way this scan did; "
                     "scan the repository again"
@@ -235,34 +242,118 @@ class Engine:
             self._java = java
         return self._java
 
-    def _maven_part(self, graph: ScanGraph) -> tuple[set[Ident], set[tuple[Ident, Ident]]]:
-        poms = self._poms()
-        part = {i for i, n in graph.nodes.items() if n.ecosystem == "maven" and n.sources & poms}
-        return part, {(parent, child) for parent, child in graph.edges if parent in part}
-
-    def _rebuild_java(self, java: "JavaProject", edits: list[ManifestEdit]) -> None:
+    def _rebuild(
+        self, eco: str, files: set[str], resolved: ScanGraph, edits: list[ManifestEdit]
+    ) -> None:
         """Puts the newly resolved packages in the place of the old ones. Those from Gradle
-        lockfiles stay."""
+        lockfiles and packages.config files stay."""
         for edit in edits:
             edit.project = self._root_name(edit.lockfile)
         self.edits += edits
-        poms, graph, resolved = self._poms(), self.graph, java.merged()
+        graph = self.graph
         for pair in list(graph.edges):
             parent = pair[0]
-            if parent[4] == "maven" and not (parent[2] and parent[1] not in poms):
+            if parent[4] == eco and not (parent[2] and parent[1] not in files):
                 del graph.edges[pair]
         known = set(graph.nodes)
-        for node in [n for n in graph.nodes.values() if n.ecosystem == "maven"]:
-            node.sources -= poms
+        for node in [n for n in graph.nodes.values() if n.ecosystem == eco]:
+            node.sources -= files
         for ident, node in resolved.nodes.items():
             graph.nodes.setdefault(ident, node).sources |= node.sources
         graph.edges |= resolved.edges
-        for ident in [i for i, n in graph.nodes.items() if i[4] == "maven" and not n.sources]:
+        for ident in [i for i, n in graph.nodes.items() if i[4] == eco and not n.sources]:
             self._drop(ident)
         self.added |= graph.nodes.keys() - known
+
+    def _rebuild_java(self, java: "JavaProject", edits: list[ManifestEdit]) -> None:
+        self._rebuild("maven", self._poms(), java.merged(), edits)
         for path, lock in java.graphs.items():
             for gap in {*lock.gaps, *lock.unpinned} - java.known_gaps:
                 self._note(f"{path}: {gap} was not found on Maven Central")
+
+    # -- .NET --------------------------------------------------------------------------
+
+    def _solution(self) -> set[str]:
+        return {
+            path
+            for path, tool in self.tools.items()
+            if tool == "nuget" and not path.endswith("packages.config")
+        }
+
+    def _open_dotnet(self, node: Node) -> "DotnetProject":
+        files = self._solution()
+        if self.open_dotnet is None or not node.sources & files:
+            raise InvalidChange("Changes to projects with a packages.config cannot be simulated")
+        if self._dotnet_error:
+            raise InvalidChange(self._dotnet_error)
+        if self._dotnet is None:
+            try:
+                dotnet = self.open_dotnet()
+            except InvalidChange as exc:
+                self._dotnet_error = str(exc)
+                raise
+            if _part(self.graph, "nuget", files) != _part(dotnet.merged(), "nuget", files):
+                self._dotnet_error = (
+                    "The .NET packages can no longer be worked out the way this scan did; "
+                    "scan the repository again"
+                )
+                raise InvalidChange(self._dotnet_error)
+            self._dotnet = dotnet
+        return self._dotnet
+
+    def _apply_plan(self, dotnet: "DotnetProject", plan: "_Plan") -> None:
+        edits = dotnet.commit(plan)
+        self._rebuild("nuget", self._solution(), dotnet.merged(), edits)
+        for c in dotnet.conflicts:
+            self._conflict(c.package, c.required_by, c.spec, c.message)
+        for text in dotnet.uncertain:
+            self._note(text)
+
+    def _fix_dotnet(
+        self,
+        node: Node,
+        clean: list[str],
+        cleanest: Callable[[list[str]], list[str]],
+    ) -> tuple[str | None, str]:
+        """The version a package was moved to and how, or None and why it was not."""
+        dotnet = self._open_dotnet(node)
+        usable, needs = [], None
+        for version in clean:
+            missing = dotnet.runs(node.name, node.version, version)
+            if missing is None:
+                usable.append(version)
+            needs = needs or (version, missing)
+        if not usable:
+            version, missing = needs or ("", "")
+            return None, (
+                f"Only {version} or later is free of these advisories, and that needs {missing}, "
+                "which the project does not target"
+            )
+        others = [
+            self.graph.edges[(p, node.ident)][1]
+            for p in self._parents(node.ident)
+            if not self.graph.nodes[p].first_party
+        ]
+        fitting = [
+            v for v in usable if all(ranges.satisfies("nuget", v, s) is not False for s in others)
+        ]
+        best = cleanest(fitting or usable)
+        gentle = [v for v in best if ranges.breaking("nuget", node.version, v) is False]
+        first: Conflict | None = None
+        for version in list(dict.fromkeys([*gentle[: _TRIES // 2], *best]))[:_TRIES]:
+            plan = dotnet.upgrade(node.name, node.version, version)
+            if plan.refused:
+                first = first or plan.conflicts[0]
+                continue
+            named = any(e.action == "set" and e.name == node.name for e in plan.edits)
+            how = "declared" if named else "pinned"
+            self._apply_plan(dotnet, plan)
+            return version, how
+        assert first is not None
+        return None, (
+            f"{best[0]} does not fit the other packages. {first.package}, {first.required_by}: "
+            f"{first.message}"
+        )
 
     def update_parents(self, affected: set[Ident]) -> list[dict[str, Any]]:
         """Maven: move parents and version lists that set the version of an affected package
@@ -363,6 +454,10 @@ class Engine:
                 )
                 self._conflict(node.label, parent.label, None, message)
             return
+        if node.ecosystem == "nuget":
+            dotnet = self._open_dotnet(node)
+            self._apply_plan(dotnet, dotnet.remove(node.name))
+            return
         own = False
         for parent_id in self._parents(ident):
             parent = self.graph.nodes[parent_id]
@@ -410,6 +505,11 @@ class Engine:
             java = self._open_java(node)
             self._rebuild_java(java, java.upgrade(node.name, node.version, version))
             return (node.name, version, False, False, "maven")
+        if node.ecosystem == "nuget":
+            dotnet = self._open_dotnet(node)
+            version = normal_nuget(version)
+            self._apply_plan(dotnet, dotnet.upgrade(node.name, node.version, version))
+            return (node.name, version, False, False, "nuget")
         if not self._runs(node.ecosystem, node.name, version, node.sources):
             needs = self.registry.release(node.ecosystem, node.name, version).runtime
             message = f"{version} needs {needs}, which the project's own files rule out"
@@ -513,6 +613,14 @@ class Engine:
                 "was not checked"
             )
             return (name, version, False, False, "maven")
+        if node.ecosystem == "nuget":
+            dotnet = self._open_dotnet(node)
+            self._apply_plan(dotnet, dotnet.replace(node.name, name, normal_nuget(version)))
+            self._note(
+                f"{name} is a different package; whether it can do what {node.name} does here "
+                "was not checked"
+            )
+            return (name, version, False, False, "nuget")
         new, created = self._node(node.ecosystem, name, version, node.sources)
         for parent_id in direct:
             parent = self.graph.nodes[parent_id]
@@ -588,6 +696,10 @@ class Engine:
         out: dict[str, Any] = {"package": node.label, "to": None, "how": None, "reason": None}
         if eco == "maven" and not node.sources & self._poms():
             return out | {"reason": "Changes to Gradle projects cannot be simulated yet"}
+        if eco == "nuget" and not node.sources & self._solution():
+            return out | {
+                "reason": "Changes to projects with a packages.config cannot be simulated"
+            }
         try:
             listing = self.registry.listing(eco, node.name)
         except NotSimulated:
@@ -640,6 +752,12 @@ class Engine:
             same = (v for v in versions if ranges.breaking(eco, node.version, v) is False)
             return next(same, versions[0])
 
+        if eco == "nuget":
+            try:
+                reached, how = self._fix_dotnet(node, clean, cleanest)
+            except (InvalidChange, PackageNotFound, RegistryUnavailable) as exc:
+                return out | {"reason": str(exc)}
+            return out | ({"to": reached, "how": how} if reached else {"reason": how})
         if fitting:
             options = fitting = cleanest(fitting)
             direct = len(others) < len(self._parents(ident))
@@ -948,6 +1066,14 @@ class Engine:
                 return self.graph
             for ident in orphans:
                 self._drop(ident)
+
+
+def _part(
+    graph: ScanGraph, eco: str, files: set[str]
+) -> tuple[set[Ident], set[tuple[Ident, Ident]]]:
+    """The packages from the given files, and what they need."""
+    part = {i for i, n in graph.nodes.items() if n.ecosystem == eco and n.sources & files}
+    return part, {(parent, child) for parent, child in graph.edges if parent in part}
 
 
 def _plain(spec: str | None) -> bool:

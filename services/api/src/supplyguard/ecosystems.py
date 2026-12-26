@@ -7,8 +7,9 @@ integration exist and pass their fixture tests. Detection alone does not count.
 from dataclasses import asdict, dataclass
 
 # What-if changes need a client for the registry and its rules for version ranges.
-# Of Java, only Maven projects: a Gradle lockfile does not say what needs what.
-SIMULATED = ("npm", "pypi", "go", "cargo", "maven", "packagist", "rubygems")
+# Of Java, only Maven projects, and of .NET none with a packages.config: Gradle lockfiles
+# and that format do not say what needs what.
+SIMULATED = ("npm", "pypi", "go", "cargo", "maven", "packagist", "rubygems", "nuget")
 
 
 @dataclass(frozen=True)
