@@ -295,6 +295,38 @@ def rubygems(version: str, spec: str) -> bool | None:
     return True
 
 
+def _nuget_interval(spec: str) -> tuple[str, bool, str, bool] | None:
+    """Lowest and highest version, empty where there is none, and whether they count."""
+    if m := re.fullmatch(r"([\[(])\s*([^,\s]*)\s*(,?)\s*([^,\s]*)\s*([\])])", spec):
+        opening, low, comma, high, closing = m.groups()
+        found = (low, opening == "[", high if comma else low, closing == "]")
+    elif m := re.fullmatch(r"((?:\d+\.){0,3})\*", spec):  # 6.*: the newest 6.x
+        numbers = [int(n) for n in m.group(1).split(".") if n]
+        above = ".".join(map(str, [*numbers[:-1], numbers[-1] + 1])) if numbers else ""
+        found = (".".join(map(str, numbers or [0])), True, above and f"{above}-0", False)
+    else:
+        found = (spec, True, "", False)
+    known = all(not v or versions.parse_nuget(v) for v in (found[0], found[2]))
+    return found if known and spec else None
+
+
+def nuget_floor(spec: str) -> str | None:
+    """The lowest version of a range, which is what NuGet installs if it exists."""
+    interval = _nuget_interval(spec.strip())
+    return interval[0] or None if interval else None
+
+
+def nuget(version: str, spec: str) -> bool | None:
+    """A plain "1.0" is a minimum. "[1.0, 2.0)" has an upper end, "[1.0]" is exact."""
+    installed, interval = versions.parse_nuget(version), _nuget_interval(spec)
+    if installed is None or interval is None:
+        return None
+    low, low_counts, high, high_counts = interval
+    if low and not _compare(installed, ">=" if low_counts else ">", versions.parse_nuget(low)):
+        return False
+    return not high or _compare(installed, "<=" if high_counts else "<", versions.parse_nuget(high))
+
+
 _CHECKS = {
     "npm": npm,
     "pypi": pypi,
@@ -303,6 +335,7 @@ _CHECKS = {
     "maven": maven,
     "packagist": packagist,
     "rubygems": rubygems,
+    "nuget": nuget,
 }
 
 
@@ -322,6 +355,8 @@ def order_key(ecosystem: str, version: str):  # noqa: ANN201
         return versions.parse_composer(version) or versions.COMPOSER_ZERO
     if ecosystem == "rubygems":
         return versions.parse_gem(version) or versions.GEM_ZERO
+    if ecosystem == "nuget":
+        return versions.parse_nuget(version) or versions.NUGET_ZERO
     return semver.parse(version) or Version(0, 0, 0, _LOWEST)
 
 
@@ -348,6 +383,9 @@ def is_prerelease(ecosystem: str, version: str) -> bool:
         return composer is None or composer[1] < 4 or composer[3] == 0
     if ecosystem == "rubygems":
         return re.search(r"[A-Za-z]", version) is not None
+    if ecosystem == "nuget":
+        found = versions.parse_nuget(version)
+        return found is None or bool(found[2])
     if ecosystem == "pypi":
         parsed = pep440.parse(version)
         return parsed is not None and parsed.is_prerelease
@@ -360,7 +398,7 @@ def breaking(ecosystem: str, old: str, new: str) -> bool | None:
     if ecosystem == "pypi":
         a, b = pep440.parse(old), pep440.parse(new)
         return None if a is None or b is None else a.major != b.major
-    if ecosystem in ("maven", "packagist", "rubygems"):
+    if ecosystem in ("maven", "packagist", "rubygems", "nuget"):
         # Versions may have any number of parts, so only the first two are compared.
         before, after = (
             tuple(int(p or 0) for p in m.groups())

@@ -36,6 +36,7 @@ _NAMES = {
 _NAMES |= {
     "packagist": re.compile(r"^[a-z0-9][a-z0-9_.-]*/[a-z0-9][a-z0-9_.-]*$"),
     "rubygems": re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]*$"),
+    "nuget": re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}$"),
 }
 _VERSION = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.+!_-]{0,127}$")
 
@@ -68,6 +69,10 @@ class Release:
     # Composer: packages this one stands in for, and ones it refuses to be installed with.
     provides: dict[str, str] = field(default_factory=dict)
     conflicts: dict[str, str] = field(default_factory=dict)
+    # NuGet: what it needs per target framework; None if it does not say what it supports.
+    groups: dict[str, list[Requires]] | None = None
+    listed: bool = True
+    license: str | None = None
 
 
 @dataclass
@@ -175,6 +180,7 @@ class Registry:
             "maven": self._maven_listing,
             "packagist": self._packagist_listing,
             "rubygems": self._gem_listing,
+            "nuget": self._nuget_listing,
         }[ecosystem]
         listing: Listing = self._cached(("list", ecosystem, name), lambda: load(name))
         return listing
@@ -190,6 +196,7 @@ class Registry:
             "maven": self._maven_release,
             "packagist": self._packagist_release,
             "rubygems": self._gem_release,
+            "nuget": self._nuget_release,
         }[ecosystem]
         release: Release = self._cached(
             ("release", ecosystem, name, version), lambda: load(name, version)
@@ -240,6 +247,8 @@ class Registry:
                 url = "https://rubygems.org/api/v2/rubygems/"
                 path = f"{quote(name, safe='')}/versions/{quote(version, safe='')}.json"
                 return _joined(self._json(url + path).get("licenses"))
+            if ecosystem == "nuget":
+                return self._nuget_release(name, version).license
         except (RegistryUnavailable, PackageNotFound):
             return None
         return None
@@ -280,6 +289,48 @@ class Registry:
         text = self.maven_pom(*name.split(":"), version)
         moved = re.search(r"<relocation>(.*?)</relocation>", text, re.S)
         return Release(name, version, deprecated="moved to a new name" if moved else None)
+
+    # -- NuGet -------------------------------------------------------------------------
+
+    def nuget(self, name: str) -> dict[str, Release]:
+        """Every release by its normalised version, ascending, withdrawn ones included."""
+        if not valid_name("nuget", name):
+            raise PackageNotFound(name)
+        base = f"https://api.nuget.org/v3/registration5-gz-semver2/{quote(name.lower())}/"
+
+        def items(page: Any) -> list[Any]:
+            if isinstance(page, dict) and not isinstance(page.get("items"), list):
+                # Long histories come in pages of their own, always below the same address.
+                url = str(page.get("@id"))
+                if not url.startswith(base) or not re.fullmatch(r"[\w./+-]+", url[len(base) :]):
+                    raise RegistryUnavailable("the registry sent an unexpected answer")
+                page = self._json(url)
+            found = page.get("items") if isinstance(page, dict) else None
+            return found if isinstance(found, list) else []
+
+        def load() -> dict[str, Release]:
+            pages = self._json(f"{base}index.json").get("items")
+            pages = pages if isinstance(pages, list) else []
+            with ThreadPoolExecutor(max_workers=max(1, min(4, len(pages)))) as pool:
+                entries = [e for page in pool.map(items, pages) for e in page]
+            releases = [
+                r
+                for e in entries
+                if isinstance(e, dict) and (r := _nuget_entry(name, e.get("catalogEntry")))
+            ]
+            releases.sort(key=lambda r: ranges.order_key("nuget", r.version))
+            return {r.version.lower(): r for r in releases}
+
+        return self._cached(("nuget", name.lower()), load)
+
+    def _nuget_listing(self, name: str) -> Listing:
+        return _listing("nuget", [r.version for r in self.nuget(name).values() if r.listed])
+
+    def _nuget_release(self, name: str, version: str) -> Release:
+        release = self.nuget(name).get(normal_nuget(version).lower())
+        if release is None:
+            raise PackageNotFound(name)
+        return release
 
     # -- Packagist ---------------------------------------------------------------------
 
@@ -548,6 +599,46 @@ def _listing(ecosystem: str, published: Iterable[str]) -> Listing:
     versions = sorted(published, key=lambda v: ranges.order_key(ecosystem, v))
     stable = [v for v in versions if not ranges.is_prerelease(ecosystem, v)]
     return Listing(versions, (stable or versions or [None])[-1])
+
+
+def normal_nuget(version: str) -> str:
+    """1.0 and 1.0.0.0 are 1.0.0, and what follows a plus sign does not count."""
+    numbers, dash, pre = version.partition("+")[0].partition("-")
+    parts = [str(int(p)) if p.isdigit() else p for p in numbers.split(".")]
+    parts += ["0"] * (3 - len(parts))
+    return ".".join(parts[:3] if parts[3:] == ["0"] else parts) + dash + pre
+
+
+def _nuget_entry(name: str, entry: Any) -> Release | None:
+    version = entry.get("version") if isinstance(entry, dict) else None
+    if not isinstance(version, str) or not _VERSION.match(normal_nuget(version)):
+        return None
+    groups: dict[str, list[Requires]] | None = None
+    if isinstance(entry.get("dependencyGroups"), list):
+        groups = {}
+        for group in filter(lambda g: isinstance(g, dict), entry["dependencyGroups"]):
+            needs = group.get("dependencies")
+            groups[str(group.get("targetFramework") or "")] = [
+                Requires(str(n["id"]), str(n.get("range") or "[0.0.0, )"))
+                for n in (needs if isinstance(needs, list) else ())
+                if isinstance(n, dict) and n.get("id")
+            ]
+    old = entry.get("deprecation")
+    why = None
+    if isinstance(old, dict):
+        reasons = old.get("reasons")
+        why = _text(old.get("message")) or ", ".join(
+            map(str, reasons if isinstance(reasons, list) else ())
+        )
+    proper = entry.get("id")
+    return Release(
+        proper if isinstance(proper, str) and valid_name("nuget", proper) else name,
+        normal_nuget(version),
+        deprecated=why[:300] if why else None,
+        groups=groups,
+        listed=entry.get("listed") is not False,
+        license=_text(entry.get("licenseExpression"), 256),
+    )
 
 
 def _joined(licences: Any) -> str | None:
