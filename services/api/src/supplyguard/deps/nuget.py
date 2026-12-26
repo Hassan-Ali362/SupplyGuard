@@ -7,6 +7,7 @@ import json
 import posixpath
 import re
 from collections.abc import Callable
+from dataclasses import dataclass
 from typing import Any
 from xml.etree import ElementTree
 
@@ -93,44 +94,71 @@ def parse_packages_config(text: str, path: str) -> LockGraph:
     return graph
 
 
-def _nearest(path: str, name: str, read: Callable[[str], str | None]) -> ElementTree.Element | None:
+SHARED = ("Directory.Build.props", "Directory.Packages.props", "Directory.Build.targets")
+PROJECT_FILES = (".csproj", ".fsproj", ".vbproj")
+
+
+def _nearest(path: str, name: str, read: Callable[[str], str | None]) -> str | None:
     """MSBuild uses the closest such file in the project's directory or above it."""
     directory = posixpath.dirname(path)
     while True:
         candidate = posixpath.join(directory, name)
-        if (text := read(candidate)) is not None:
-            return parse_xml(text.lstrip("\ufeff"), candidate)
+        if read(candidate) is not None:
+            return candidate
         if not directory:
             return None
         directory = posixpath.dirname(directory)
 
 
-def parse_project(text: str, path: str, read: Callable[[str], str | None]) -> LockGraph:
-    project = parse_xml(text, path)
-    if project.tag != "Project":
-        raise LockfileError(f"{path} is not a .NET project file")
-    shared = [
-        e
-        for name in ("Directory.Build.props", "Directory.Packages.props", "Directory.Build.targets")
-        if (e := _nearest(path, name, read)) is not None
-    ]
-    files = [*shared, project]
-    properties: dict[str, str] = {}
-    for element in files:
-        for group in element.iter("PropertyGroup"):
-            properties |= {p.tag.lower(): (p.text or "").strip() for p in group}
+@dataclass
+class ProjectFile:
+    """A project file together with the shared files that apply to it."""
 
-    def filled(value: str | None) -> str | None:
+    path: str
+    shared: list[str]  # those shared files, by path
+    properties: dict[str, str]
+    items: list[tuple[str, str | None, bool]]  # package, version asked for, development only
+    central: bool  # versions are kept in Directory.Packages.props
+    references: list[str]  # other projects, by path
+
+    def fill(self, value: str | None) -> str | None:
         for _ in range(10):
             if not value or "$(" not in value:
                 break
-            value = _PROPERTY.sub(lambda m: properties.get(m.group(1).lower(), "?"), value)
+            value = _PROPERTY.sub(lambda m: self.properties.get(m.group(1).lower(), "?"), value)
         return value.strip() if value else None
+
+    @property
+    def names(self) -> set[str]:
+        """What lockfiles of other projects may call this one."""
+        own = (self.fill(self.properties.get(k)) for k in ("assemblyname", "packageid"))
+        stem = posixpath.splitext(posixpath.basename(self.path))[0]
+        return {n.lower() for n in (stem, *own) if n}
+
+    @property
+    def frameworks(self) -> list[str]:
+        value = self.properties.get("targetframeworks") or self.properties.get("targetframework")
+        if not value and (old := self.properties.get("targetframeworkversion")):
+            value = f".NETFramework,Version={old}"
+        return [f.strip() for f in (self.fill(value) or "").split(";") if f.strip()]
+
+
+def read_project(text: str, path: str, read: Callable[[str], str | None]) -> ProjectFile:
+    project = parse_xml(text.lstrip("\ufeff"), path)
+    if project.tag != "Project":
+        raise LockfileError(f"{path} is not a .NET project file")
+    paths = [p for name in SHARED if (p := _nearest(path, name, read)) is not None]
+    shared = [parse_xml((read(p) or "").lstrip("\ufeff"), p) for p in paths]
+    files = [*shared, project]
+    out = ProjectFile(path, paths, {}, [], False, [])
+    for element in files:
+        for group in element.iter("PropertyGroup"):
+            out.properties |= {p.tag.lower(): (p.text or "").strip() for p in group}
 
     def version_of(item: ElementTree.Element) -> str | None:
         for key in ("VersionOverride", "Version"):
             if value := item.get(key) or item.findtext(key):
-                return filled(value)
+                return out.fill(value)
         return None
 
     central = {
@@ -138,24 +166,38 @@ def parse_project(text: str, path: str, read: Callable[[str], str | None]) -> Lo
         for element in files
         for item in element.iter("PackageVersion")
     }
+    out.central = out.properties.get("managepackageversionscentrally", "").lower() == "true"
     items = [i for element in files for i in element.iter("PackageReference")]
     items += [i for element in shared for i in element.iter("GlobalPackageReference")]
     names = {(i.get("Include") or "").lower() for i in items}
-    is_test = _TEST_SDK in names or properties.get("istestproject", "").lower() == "true"
-
-    graph = _graph(path, posixpath.splitext(posixpath.basename(path))[0])
+    is_test = _TEST_SDK in names or out.properties.get("istestproject", "").lower() == "true"
     for item in items:
-        name = filled(item.get("Include"))
+        name = out.fill(item.get("Include"))
         if not name:
-            continue
-        spec = version_of(item) or central.get(name.lower())
-        exact = re.fullmatch(r"\[([^,\[\]()]+)\]", spec or "")
-        version = exact.group(1).strip() if exact else spec
-        if version is None or versions.parse_nuget(version) is None:
-            graph.unpinned.append(f"{name} {spec or '(no version found)'}")
             continue
         private = item.get("PrivateAssets") or item.findtext("PrivateAssets") or ""
         dev = is_test or private.strip().lower() == "all" or item.tag == "GlobalPackageReference"
+        out.items.append((name, version_of(item) or central.get(name.lower()), dev))
+    for item in project.iter("ProjectReference"):
+        target = (out.fill(item.get("Include")) or "").replace("\\", "/")
+        out.references.append(posixpath.normpath(posixpath.join(posixpath.dirname(path), target)))
+    return out
+
+
+def exact_version(spec: str | None) -> str | None:
+    """The version a project file asks for, if it names one rather than a range."""
+    exact = re.fullmatch(r"\[([^,\[\]()]+)\]", spec or "")
+    version = exact.group(1).strip() if exact else spec
+    return None if version is None or versions.parse_nuget(version) is None else version
+
+
+def parse_project(text: str, path: str, read: Callable[[str], str | None]) -> LockGraph:
+    graph = _graph(path, posixpath.splitext(posixpath.basename(path))[0])
+    for name, spec, dev in read_project(text, path, read).items:
+        version = exact_version(spec)
+        if version is None:
+            graph.unpinned.append(f"{name} {spec or '(no version found)'}")
+            continue
         graph.link(ROOT, _add(graph, name, version).key, "dev" if dev else "prod", spec)
     if len(graph.packages) > 1:
         graph.incomplete = (
