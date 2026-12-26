@@ -181,6 +181,8 @@ The commands that go with it follow what the package managers were found to do:
   have to be deleted from `yarn.lock` first, which is described in words.
 * Composer gets all packages in one command, because one at a time they block each other. Without
   `--no-security-blocking` it refuses while any package with a known advisory stays.
+* Pipenv updates every package with `pipenv lock`, which a changed `Pipfile` needs. `pipenv upgrade`
+  changes one package, and adds it to the `Pipfile`.
 * Bundler also gets one command. It names every gem that moves, because `--conservative` keeps the
   others, such as `actionpack` when only `rails` is named, and then finds no solution.
 
@@ -195,6 +197,8 @@ The commands that go with it follow what the package managers were found to do:
    adapter for the OpenAI chat format). The model has no tools.
 3. `check.py` compares advisory ids, versions and citations in the answer with the facts. If
    one is unknown the model gets one more try; what is still unknown is cut out and reported.
+   Typographic hyphens and brackets are written the usual way first, or an invented CVE
+   could pass unnoticed. Arithmetic and reasoning are not checked, which the page says.
 4. The answer is stored with its facts, the check result and the model name.
 
 `GET …/scans/{id}/report.md` is built from the database alone.
