@@ -95,6 +95,20 @@ The worker copies the scan's graph and applies each change to the copy
 4. "Fix every critical and high finding" tries, per package: a version that the requesting
    packages accept, then an override (npm, pnpm, Yarn, uv, PDM), and otherwise says why not.
 
+Maven projects have no lockfile, so they take another route (`simulation/java.py`). The change
+is made to a copy of the project's `pom.xml` files (`simulation/pom.py`), and the scan's own
+resolver works out the result, so the prediction belongs to exactly the patch shown. For a new
+version it tries, in this order, the variable that holds the version, the version itself, and a
+rule under `dependencyManagement`. The first that has the effect and leaves nothing without a
+published version is used. If the unchanged files no longer give the scan's packages, the
+simulation stops and asks for a new scan. Maven never refuses a version, so libraries built
+with a much different one are listed as warnings. "Fix every critical and high finding" first
+moves parents and imported version lists from outside the project, such as Spring Boot's, to
+their newest release with the same major version, if that changes an affected package. Then it
+moves libraries of one group and version together, and takes a new major version only for
+packages whose version the project sets itself. A single change overrules just that package.
+Gradle projects are refused, because their lockfile does not say what needs what.
+
 Known limits, shown with each result where they apply: Python markers are evaluated for
 Linux and CPython 3.13; Cargo features are not resolved; flat lockfiles do not record what
 brings a package in. The patch (`simulation/patch.py`) edits text and is checked by parsing
