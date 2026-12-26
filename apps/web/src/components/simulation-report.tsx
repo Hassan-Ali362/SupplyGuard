@@ -24,6 +24,8 @@ const HOW: Record<string, string> = {
   forced: "needs an override",
   pinned: "named directly in the project file, which decides its version",
   managed: "set under dependencyManagement in the project’s pom.xml",
+  installed: "updated by NuGet, which also changes the project file",
+  constraint: "set by a new constraint in the project’s build file",
   parent: "sets the versions of other packages; updated in the project’s pom.xml",
   with_parent: "comes with a newer release of the package that needs it",
   partly: "newest compatible release of what needs it; the rest needs a new major version of that",

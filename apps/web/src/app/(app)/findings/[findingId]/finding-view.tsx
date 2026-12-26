@@ -113,12 +113,7 @@ export function FindingView({ findingId }: { findingId: string }) {
 function Remediation({ f }: { f: FindingDetail }) {
   const r = f.remediation;
   const ecosystem = useEcosystems().data?.find((e) => e.id === f.package.ecosystem);
-  // Gradle lockfiles and packages.config do not say what needs what, so no simulation.
-  const files = f.evidence.lockfiles;
-  const flat =
-    (f.package.ecosystem === "maven" && !files.some((path) => path.endsWith("pom.xml"))) ||
-    (f.package.ecosystem === "nuget" && files.every((path) => path.endsWith("packages.config")));
-  const canSimulate = ecosystem?.simulation_supported && !f.evidence.installed && !flat;
+  const canSimulate = ecosystem?.simulation_supported && !f.evidence.installed;
   return (
     <Section
       title="Remediation"
