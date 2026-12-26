@@ -3,10 +3,11 @@
 Versions that do not follow the format give None, never a guess."""
 
 import re
-from functools import total_ordering
+from functools import lru_cache, total_ordering
 from typing import Any
 
 _MAX = 128
+_REMEMBERED = 50_000  # comparing ranges parses the same versions again and again
 
 # -- Maven (org.apache.maven.artifact.versioning.ComparableVersion) ------------------------
 
@@ -109,6 +110,7 @@ class Maven:
         return hash(repr(self.items))
 
 
+@lru_cache(_REMEMBERED)
 def parse_maven(text: str) -> Maven | None:
     text = text.strip()
     if len(text) > _MAX or not text.isascii() or not _MAVEN.fullmatch(text):
@@ -130,6 +132,7 @@ def _numbers(text: str) -> tuple[int, ...]:
     return tuple([*map(int, text.split(".")), 0, 0, 0][:4])
 
 
+@lru_cache(_REMEMBERED)
 def parse_nuget(text: str) -> tuple | None:
     if len(text) > _MAX or not (m := _NUGET.fullmatch(text.strip().lower())):
         return None
@@ -153,6 +156,7 @@ _STABILITY = {
 }  # fmt: skip
 
 
+@lru_cache(_REMEMBERED)
 def parse_composer(text: str) -> tuple | None:
     """Branches such as "dev-main" have no place in the order and give None."""
     if len(text) > _MAX or not (m := _COMPOSER.fullmatch(text.strip().lower())):
@@ -171,6 +175,7 @@ COMPOSER_ZERO = ((-1,), 0, (), 0)
 _GEM = re.compile(r"\d+(?:\.[0-9A-Za-z]+)*(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?", re.ASCII)
 
 
+@lru_cache(_REMEMBERED)
 def parse_gem(text: str) -> tuple | None:
     text = text.strip()
     if len(text) > _MAX or not _GEM.fullmatch(text):

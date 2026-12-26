@@ -70,11 +70,14 @@ def parse_composer_lock(text: str, path: str, manifest: dict[str, Any] | None) -
             if child is None:
                 graph.unresolved.append(f"{parent} -> {name}@{spec}")
             elif child != parent:
-                graph.link(parent, child, kind, spec)
+                # A range for a package that another stands in for says nothing about its version.
+                graph.link(parent, child, kind, spec if name in by_name else None)
                 has_parent.add(child)
 
     for package, entry, _ in entries:
-        link(package.key, required(entry, "require"), "prod")
+        needs = required(entry, "require")
+        own = {n: package.version if s == "self.version" else s for n, s in needs.items()}
+        link(package.key, own, "prod")
     link(ROOT, required(manifest, "require"), "prod")
     link(ROOT, required(manifest, "require-dev"), "dev")
     for package, _, dev in entries:
