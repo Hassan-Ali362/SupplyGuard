@@ -31,9 +31,10 @@ responses are validated before being used in a URL, and response bodies are size
 
 What-if simulations also ask the public registries (`registry.npmjs.org`, `pypi.org`,
 `index.crates.io`, `proxy.golang.org`, `repo1.maven.org`, `repo.packagist.org`,
-`api.nuget.org`, `index.rubygems.org`, and `rubygems.org` for licences) about the packages involved. The hosts are fixed,
+`api.nuget.org`, `pub.dev`, `repo.hex.pm`, `github.com` and `raw.githubusercontent.com` for Swift
+packages, `index.rubygems.org`, and `rubygems.org` and `hex.pm` for licences) about the packages involved. The hosts are fixed,
 names are checked against each registry's own rules before they enter a URL, redirects are
-not followed, and the number and size of answers are limited. Only metadata is read; no
+not followed (except once within `github.com`, for renamed repositories), and the number and size of answers are limited. Only metadata is read; no
 package is downloaded or run. Names from a private index are sent if they are part of a
 simulated change.
 

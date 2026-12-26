@@ -125,6 +125,17 @@ project. Versions are edited where they stand (`simulation/msbuild.py`): in the 
 `Directory.Packages.props`, or in a property if nothing else uses it. Without a lockfile only
 direct packages are known, and the result says so. Projects with a `packages.config` are refused.
 
+Dart and Swift lockfiles do not say what needs what, and none of Dart, Elixir and Swift records
+the ranges a project asks for. Both are added before a change is made, from the registry and from
+`pubspec.yaml`, `mix.exs` or `Package.swift` (`simulation/declared.py`), and taken out again
+afterwards, so that the result compares with a scan. A range that already allows the fixed version
+is left alone, and only the update command is given. Flutter needs exact versions of some packages,
+such as `intl`; those are not changed. Swift has no registry: versions are Git tags and
+requirements come from each tag's `Package.swift`, on GitHub only. That file and `mix.exs` are
+programs that are never run, so only plain entries are read or edited, and version-specific
+manifests (`Package@swift-5.9.swift`) are not considered. Versions in Xcode projects are described
+instead of edited. Which Elixir version a package needs is not checked.
+
 If the first fixes bring in packages with critical or high findings of their own, those are
 tried once more.
 
