@@ -27,7 +27,10 @@ from supplyguard.simulation.registry import (
 
 if TYPE_CHECKING:
     from supplyguard.simulation.dotnet import DotnetProject, _Plan
+    from supplyguard.simulation.gradle import GradleProject
+    from supplyguard.simulation.gradle import _Plan as GradlePlan
     from supplyguard.simulation.java import JavaProject
+    from supplyguard.simulation.packages_config import ConfigPlan, ConfigProjects
 
 # One version of a package per project; npm can install several side by side, and Cargo
 # can do so for incompatible versions.
@@ -73,8 +76,9 @@ class ManifestEdit:
     version: str | None = None
     new_name: str | None = None
     kind: str = "prod"
-    # Maven only, where `lockfile` is the pom.xml to edit: dependencies, managed or
-    # property:<name>, and the package's name as written there, variables included.
+    # For Maven, where `lockfile` is the pom.xml to edit: dependencies, managed or
+    # property:<name>, and the package's name as written there, variables included. For
+    # Gradle the file that holds a version and its variable, or what a constraint is for.
     place: str | None = None
     entry: str | None = None
 
@@ -100,8 +104,11 @@ class Engine:
     tools: dict[str, str]  # lockfile -> tool
     # Reads the project's POM files when the first Maven package is changed.
     open_java: "Callable[[], JavaProject] | None" = None
+    # The same for Gradle's build files and lockfiles.
+    open_gradle: "Callable[[], GradleProject] | None" = None
     # The same for .NET projects and their lockfiles.
     open_dotnet: "Callable[[], DotnetProject] | None" = None
+    open_configs: "Callable[[], ConfigProjects] | None" = None  # with a packages.config
     # Per lockfile, the packages a project asks for itself (simulation/declared.py).
     open_declared: "Callable[[str], dict[str, dict[str, str | None]]] | None" = None
     # lockfile -> the PHP, Ruby or Dart versions its project allows, where it says so
@@ -116,8 +123,12 @@ class Engine:
     _filled: set[str] = field(default_factory=set)
     _java: "JavaProject | None" = None
     _java_error: str | None = None
+    _gradle: "GradleProject | None" = None
+    _gradle_error: str | None = None
     _dotnet: "DotnetProject | None" = None
     _dotnet_error: str | None = None
+    _configs: "ConfigProjects | None" = None
+    _configs_error: str | None = None
 
     def __post_init__(self) -> None:
         self._reachable = {i for i, n in self.graph.nodes.items() if n.depth is not None}
@@ -279,14 +290,14 @@ class Engine:
                         self.graph.edges.setdefault((root, node.ident), ("indirect", None))
         self.graph.recompute()
 
-    # -- Maven -------------------------------------------------------------------------
+    # -- Java --------------------------------------------------------------------------
 
     def _poms(self) -> set[str]:
         return {path for path, tool in self.tools.items() if tool == "maven"}
 
     def _open_java(self, node: Node) -> "JavaProject":
         if self.open_java is None or not node.sources & self._poms():
-            raise InvalidChange("Changes to Gradle projects cannot be simulated yet")
+            raise InvalidChange("No pom.xml of the project uses this package")
         if self._java_error:
             raise InvalidChange(self._java_error)
         if self._java is None:
@@ -305,18 +316,74 @@ class Engine:
             self._java = java
         return self._java
 
-    def _rebuild(
-        self, eco: str, files: set[str], resolved: ScanGraph, edits: list[ManifestEdit]
+    def _locks(self) -> set[str]:
+        return {path for path, tool in self.tools.items() if tool == "gradle"}
+
+    def _open_gradle(self) -> "GradleProject":
+        if self.open_gradle is None:
+            raise InvalidChange("The build files of the project are not available")
+        if self._gradle_error:
+            raise InvalidChange(self._gradle_error)
+        if self._gradle is None:
+            try:
+                gradle = self.open_gradle()
+            except InvalidChange as exc:
+                self._gradle_error = str(exc)
+                raise
+            locks = self._locks()
+            if _named(self.graph, "maven", locks) != _named(gradle.merged(), "maven", locks):
+                self._gradle_error = (
+                    "The Gradle lockfiles can no longer be read the way this scan did; "
+                    "scan the repository again"
+                )
+                raise InvalidChange(self._gradle_error)
+            self._gradle = gradle
+        return self._gradle
+
+    def _change_java(
+        self,
+        node: Node,
+        maven: Callable[["JavaProject"], list[ManifestEdit]],
+        gradle: Callable[["GradleProject"], "GradlePlan"],
+        strict: bool = False,
     ) -> None:
-        """Puts the newly resolved packages in the place of the old ones. Those from Gradle
-        lockfiles and packages.config files stay."""
+        """Makes a change where the package is used: in Maven projects, Gradle ones or both."""
+        plan = None
+        if node.sources & self._locks():
+            project = self._open_gradle()
+            plan = gradle(project)
+            if strict and plan.refused:
+                worst = plan.conflicts[0]
+                raise InvalidChange(f"{worst.package}, {worst.required_by}: {worst.message}")
+        if node.sources & self._poms():
+            java = self._open_java(node)
+            self._rebuild_java(java, maven(java))
+        if plan is not None:
+            edits = project.commit(plan)
+            self._rebuild("maven", self._locks(), project.merged(), edits, flat=True)
+            for conflict in project.conflicts:
+                if conflict not in self.conflicts:
+                    self.conflicts.append(conflict)
+            for text in project.uncertain:
+                self._note(text)
+
+    def _rebuild(
+        self,
+        eco: str,
+        files: set[str],
+        resolved: ScanGraph,
+        edits: list[ManifestEdit],
+        flat: bool = False,
+    ) -> None:
+        """Puts the newly resolved packages in the place of the old ones. Those from other
+        kinds of files stay. `flat`: these files do not say what needs what."""
         for edit in edits:
             edit.project = self._root_name(edit.lockfile)
         self.edits += edits
         graph = self.graph
         for pair in list(graph.edges):
             parent = pair[0]
-            if parent[4] == eco and not (parent[2] and parent[1] not in files):
+            if parent[4] == eco and (parent[1] in files if parent[2] else not flat):
                 del graph.edges[pair]
         known = set(graph.nodes)
         for node in [n for n in graph.nodes.values() if n.ecosystem == eco]:
@@ -346,7 +413,7 @@ class Engine:
     def _open_dotnet(self, node: Node) -> "DotnetProject":
         files = self._solution()
         if self.open_dotnet is None or not node.sources & files:
-            raise InvalidChange("Changes to projects with a packages.config cannot be simulated")
+            raise InvalidChange("No project file or lockfile with this package is available")
         if self._dotnet_error:
             raise InvalidChange(self._dotnet_error)
         if self._dotnet is None:
@@ -363,6 +430,83 @@ class Engine:
                 raise InvalidChange(self._dotnet_error)
             self._dotnet = dotnet
         return self._dotnet
+
+    def _old_style(self) -> set[str]:
+        return {path for path in self.tools if path.endswith("packages.config")}
+
+    def _open_configs(self) -> "ConfigProjects":
+        if self.open_configs is None:
+            raise InvalidChange("The packages.config files of the project are not available")
+        if self._configs_error:
+            raise InvalidChange(self._configs_error)
+        if self._configs is None:
+            try:
+                configs = self.open_configs()
+            except InvalidChange as exc:
+                self._configs_error = str(exc)
+                raise
+            files = self._old_style()
+            if _named(self.graph, "nuget", files) != _named(configs.merged(), "nuget", files):
+                self._configs_error = (
+                    "The packages.config files can no longer be read the way this scan did; "
+                    "scan the repository again"
+                )
+                raise InvalidChange(self._configs_error)
+            self._configs = configs
+        return self._configs
+
+    def _apply_configs(self, configs: "ConfigProjects", plan: "ConfigPlan") -> None:
+        edits = configs.commit(plan)
+        self._rebuild("nuget", self._old_style(), configs.merged(), edits, flat=True)
+        for c in configs.conflicts:
+            self._conflict(c.package, c.required_by, c.spec, c.message)
+        for text in configs.uncertain:
+            self._note(text)
+
+    def _change_dotnet(
+        self,
+        node: Node,
+        modern: Callable[["DotnetProject"], "_Plan"],
+        old_style: Callable[["ConfigProjects"], "ConfigPlan"],
+    ) -> None:
+        """Makes a change wherever the package is used, in both kinds of projects."""
+        dotnet = plan = configs = config_plan = None
+        if node.sources & self._solution():
+            dotnet = self._open_dotnet(node)
+            plan = modern(dotnet)
+        if node.sources & self._old_style():
+            configs = self._open_configs()
+            config_plan = old_style(configs)
+        if dotnet and plan:
+            self._apply_plan(dotnet, plan)
+        if configs and config_plan:
+            self._apply_configs(configs, config_plan)
+
+    def _fix_configs(
+        self, node: Node, clean: list[str], cleanest: Callable[[list[str]], list[str]]
+    ) -> tuple[str | None, str]:
+        """Like _fix_dotnet, for projects with a packages.config."""
+        configs = self._open_configs()
+        usable = [v for v in clean if configs.runs(node.name, node.version, v)]
+        if not usable:
+            return None, (
+                f"Only {clean[0]} or later is free of these advisories, and that does not support "
+                "the framework that the project targets"
+            )
+        best = cleanest(usable)
+        gentle = [v for v in best if ranges.breaking("nuget", node.version, v) is False]
+        first: Conflict | None = None
+        for version in list(dict.fromkeys([*gentle[: _TRIES // 2], *best]))[:_TRIES]:
+            plan = configs.upgrade(node.name, node.version, version)
+            if not plan.refused:
+                self._apply_configs(configs, plan)
+                return version, "installed"
+            first = first or plan.conflicts[0]
+        assert first is not None
+        return None, (
+            f"{best[0]} does not fit the other packages. {first.package}, {first.required_by}: "
+            f"{first.message}"
+        )
 
     def _apply_plan(self, dotnet: "DotnetProject", plan: "_Plan") -> None:
         edits = dotnet.commit(plan)
@@ -456,8 +600,9 @@ class Engine:
         return out
 
     def _family(self, node: Node) -> list[Node]:
-        """Maven packages released together with this one, going by group and version."""
-        group, poms = node.name.partition(":")[0], self._poms()
+        """Java packages released together with this one, going by group and version."""
+        group = node.name.partition(":")[0]
+        files = self._poms() | self._locks() if node.sources & self._locks() else self._poms()
         return [
             n
             for n in self.graph.nodes.values()
@@ -466,7 +611,7 @@ class Engine:
             and n.name != node.name
             and n.name.startswith(f"{group}:")
             and not n.is_local
-            and n.sources & poms
+            and n.sources & files
         ]
 
     def _java_candidates(
@@ -491,7 +636,10 @@ class Engine:
             if same := [v for v in versions if not ranges.breaking("maven", node.version, v)]:
                 return same, along
         # A new major version is only an option where the project itself chose the old one.
-        if clean and not self._open_java(node).declares(node.name):
+        if clean and not (
+            (node.sources & self._poms() and self._open_java(node).declares(node.name))
+            or (node.sources & self._locks() and self._open_gradle().declares(node.name))
+        ):
             raise InvalidChange(
                 f"Only a new major version ({clean[0]} or later) is free of these advisories. "
                 "What needs this package has to be updated first"
@@ -504,9 +652,10 @@ class Engine:
         node = self.graph.nodes[ident]
         self._fill(node.ecosystem)
         if node.ecosystem == "maven":
-            java = self._open_java(node)
             needed_by = [p for p in map(self.graph.nodes.get, self._parents(ident)) if p]
-            self._rebuild_java(java, java.remove(node.name))
+            self._change_java(
+                node, lambda java: java.remove(node.name), lambda gradle: gradle.remove(node.name)
+            )
             left = [n for n in self._versions("maven", node.name, self._poms()) if n.sources]
             for parent in needed_by:
                 if parent.first_party or (left and parent.ident not in self.graph.nodes):
@@ -519,8 +668,9 @@ class Engine:
                 self._conflict(node.label, parent.label, None, message)
             return
         if node.ecosystem == "nuget":
-            dotnet = self._open_dotnet(node)
-            self._apply_plan(dotnet, dotnet.remove(node.name))
+            self._change_dotnet(
+                node, lambda net: net.remove(node.name), lambda old: old.remove(node.name)
+            )
             return
         own = False
         for parent_id in self._parents(ident):
@@ -560,20 +710,30 @@ class Engine:
                 f"so packages that only {node.name} needs could not be identified and are kept"
             )
 
-    def upgrade(self, ident: Ident, version: str, force: bool = False) -> Ident:
+    def upgrade(
+        self, ident: Ident, version: str, force: bool = False, strict: bool = False
+    ) -> Ident:
+        """`strict`: a change that the build tool would refuse is not made."""
         node = self.graph.nodes[ident]
         if version == node.version:
             raise InvalidChange(f"{node.name} is already at {version}")
         self._fill(node.ecosystem)
         self.registry.release(node.ecosystem, node.name, version)  # must exist
         if node.ecosystem == "maven":
-            java = self._open_java(node)
-            self._rebuild_java(java, java.upgrade(node.name, node.version, version))
+            self._change_java(
+                node,
+                lambda java: java.upgrade(node.name, node.version, version),
+                lambda gradle: gradle.upgrade(node.name, node.version, version),
+                strict,
+            )
             return (node.name, version, False, False, "maven")
         if node.ecosystem == "nuget":
-            dotnet = self._open_dotnet(node)
             version = normal_nuget(version)
-            self._apply_plan(dotnet, dotnet.upgrade(node.name, node.version, version))
+            self._change_dotnet(
+                node,
+                lambda net: net.upgrade(node.name, node.version, version),
+                lambda old: old.upgrade(node.name, node.version, version),
+            )
             return (node.name, version, False, False, "nuget")
         if not self._runs(node.ecosystem, node.name, version, node.sources):
             needs = self.registry.release(node.ecosystem, node.name, version).runtime
@@ -673,13 +833,17 @@ class Engine:
             if self.graph.nodes[p].first_party
             and self.graph.edges[(p, ident)][0] not in INDIRECT_KINDS
         ]
-        if not direct:
+        # Those files do not mark what is direct, so the project itself has to say (or not).
+        if not direct and not node.sources & (self._locks() | self._old_style()):
             raise InvalidChange(
                 f"{node.name} is not a direct dependency, so the project cannot swap it itself"
             )
         if node.ecosystem == "maven":
-            java = self._open_java(node)
-            self._rebuild_java(java, java.replace(node.name, name, version))
+            self._change_java(
+                node,
+                lambda java: java.replace(node.name, name, version),
+                lambda gradle: gradle.replace(node.name, name, version),
+            )
             for left in self._versions("maven", node.name, self._poms()):
                 for parent in (self.graph.nodes[p] for p in self._parents(left.ident)):
                     self._conflict(
@@ -694,8 +858,12 @@ class Engine:
             )
             return (name, version, False, False, "maven")
         if node.ecosystem == "nuget":
-            dotnet = self._open_dotnet(node)
-            self._apply_plan(dotnet, dotnet.replace(node.name, name, normal_nuget(version)))
+            exact = normal_nuget(version)
+            self._change_dotnet(
+                node,
+                lambda net: net.replace(node.name, name, exact),
+                lambda old: old.replace(node.name, name, exact),
+            )
             self._note(
                 f"{name} is a different package; whether it can do what {node.name} does here "
                 "was not checked"
@@ -775,12 +943,6 @@ class Engine:
         eco = node.ecosystem
         self._fill(eco)
         out: dict[str, Any] = {"package": node.label, "to": None, "how": None, "reason": None}
-        if eco == "maven" and not node.sources & self._poms():
-            return out | {"reason": "Changes to Gradle projects cannot be simulated yet"}
-        if eco == "nuget" and not node.sources & self._solution():
-            return out | {
-                "reason": "Changes to projects with a packages.config cannot be simulated"
-            }
         try:
             listing = self.registry.listing(eco, node.name)
         except NotSimulated:
@@ -813,6 +975,14 @@ class Engine:
                 return out | {"reason": str(exc)}
         if not clean:
             return out | {"reason": "No later version without these advisories is published"}
+        if eco == "maven" and node.sources & self._locks():
+            try:
+                led = [
+                    v for v in self._open_gradle().allowed(node.name, node.version) if v in clean
+                ]
+            except (InvalidChange, PackageNotFound, RegistryUnavailable) as exc:
+                return out | {"reason": str(exc)}
+            clean = led[:1] or clean
         others: list[tuple[Node, str | None]] = []
         for parent_id in self._parents(ident):
             parent = self.graph.nodes[parent_id]
@@ -835,7 +1005,19 @@ class Engine:
 
         if eco == "nuget":
             try:
-                reached, how = self._fix_dotnet(node, clean, cleanest)
+                modern = bool(node.sources & self._solution())
+                old_style = bool(node.sources & self._old_style())
+                reached, how = None, ""
+                if modern:
+                    reached, how = self._fix_dotnet(node, clean, cleanest)
+                if old_style:
+                    also, note = self._fix_configs(node, clean, cleanest)
+                    if modern and (reached is None) != (also is None):
+                        self._note(
+                            f"{node.name} {node.version} stays in some of the projects: "
+                            f"{note if also is None else how}"
+                        )
+                    reached, how = (reached, how) if reached else (also, note)
             except (InvalidChange, PackageNotFound, RegistryUnavailable) as exc:
                 return out | {"reason": str(exc)}
             return out | ({"to": reached, "how": how} if reached else {"reason": how})
@@ -887,19 +1069,23 @@ class Engine:
             return out | {
                 "reason": f"{parent.label} asks for {spec}; a newer {parent.name} is needed first"
             }
+        made, locked = len(self.edits), eco == "maven" and bool(node.sources & self._locks())
         try:
-            self.upgrade(ident, version, force=how == "forced")
+            self.upgrade(ident, version, force=how == "forced", strict=eco == "maven")
         except (PackageNotFound, RegistryUnavailable):
             return out | {"reason": f"{node.name} {version} could not be looked up"}
         except InvalidChange as exc:
             if eco != "maven":
                 raise
             return out | {"reason": str(exc)}
+        if locked:
+            own = {e.action for e in self.edits[made:] if e.name == node.name}
+            how = "constraint" if "override" in own else how if "set" in own else "within_ranges"
         for other in along:
             if other.ident in self.graph.nodes:
                 # One that cannot follow is named in the warnings (simulation/java.py).
                 with contextlib.suppress(InvalidChange, PackageNotFound, RegistryUnavailable):
-                    self.upgrade(other.ident, version)
+                    self.upgrade(other.ident, version, strict=True)
         return out | {"to": version, "how": how}
 
     def _attempt(self, node: Node, version: str) -> Conflict | None:
@@ -1168,6 +1354,11 @@ def _part(
     """The packages from the given files, and what they need."""
     part = {i for i, n in graph.nodes.items() if n.ecosystem == eco and n.sources & files}
     return part, {(parent, child) for parent, child in graph.edges if parent in part}
+
+
+def _named(graph: ScanGraph, eco: str, files: set[str]) -> set[tuple[Ident, Ident]]:
+    """The packages that the given files list."""
+    return {(p, c) for p, c in graph.edges if p[4] == eco and p[2] and p[1] in files}
 
 
 def _plain(spec: str | None) -> bool:

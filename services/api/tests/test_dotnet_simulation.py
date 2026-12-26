@@ -358,15 +358,6 @@ def test_replace() -> None:
     ]  # fmt: skip
 
 
-def test_packages_config_is_refused() -> None:
-    engine = _engine(APP)
-    ident = _ident(engine.graph, "Json")
-    engine.graph.nodes[ident].sources = {"old/packages.config"}
-    with pytest.raises(InvalidChange, match="packages.config"):
-        engine.upgrade(ident, "12.0.0")
-    assert "packages.config" in engine.fix(ident, lambda v: v == "9.0.0")["reason"]
-
-
 # -- Editing files ---------------------------------------------------------------------
 
 

@@ -23,6 +23,7 @@ from supplyguard.deps.model import LockfileError
 from supplyguard.deps.nuget import PROJECT_FILES, SHARED
 from supplyguard.simulation.declared import beside, edit, uses_flutter
 from supplyguard.simulation.engine import updated_spec
+from supplyguard.simulation.gradlefiles import build_file, edit_gradle, reads
 from supplyguard.simulation.msbuild import edit_project, project_file
 from supplyguard.simulation.pom import edit_pom
 from supplyguard.simulation.registry import valid_name
@@ -52,6 +53,7 @@ def wanted(path: str) -> bool:
         name in {*_MANIFESTS.values()}
         or name.endswith(".gemspec")
         or name in SHARED
+        or reads(path)
         or name.lower().endswith((*PROJECT_FILES, *_SOLUTIONS))
         or bool(_REQUIREMENTS.search(path))
     )
@@ -499,6 +501,8 @@ def _manifest_path(change: dict[str, Any], tool: str, files: dict[str, str]) -> 
         return lockfile
     if tool == "nuget":
         return project_file(lockfile, files)
+    if tool == "gradle":
+        return change.get("place") or build_file(lockfile, files)
     manifest = _MANIFESTS.get(tool)
     if manifest is None:
         return None
@@ -548,6 +552,10 @@ def _describe(change: dict[str, Any], path: str | None) -> str:
     name, version = change["name"], change.get("version")
     if change["ecosystem"] == "nuget" and change["action"] == "override":
         return f"Add a direct reference to {name} {version} in {where}"
+    if change["ecosystem"] == "maven" and change["action"] == "override" and change.get("entry"):
+        return f"Add a constraint for {name} {version} in {where}"
+    if change["action"] == "exclude" and not change.get("entry"):
+        return f"Exclude {name} from all configurations in {where}"
     return {
         "remove": f"Remove {name} from {where}",
         "exclude": f"Exclude {name} from {change.get('entry')} in {where}",
@@ -563,6 +571,8 @@ def build(edits: list[dict[str, Any]], files: dict[str, str], tools: dict[str, s
     edited = dict(files)
     commands: dict[str, None] = {}
     composer: dict[str, dict[str, None]] = {}  # lockfile -> changed packages
+    locks: dict[str, dict[str, None]] = {}  # the same for Gradle
+    rewritten: set[str] = set()  # Gradle lockfiles that lose packages
 
     def command(tool: str, lockfile: str, template: str, change: dict[str, Any]) -> None:
         directory = posixpath.dirname(lockfile)
@@ -596,6 +606,20 @@ def build(edits: list[dict[str, Any]], files: dict[str, str], tools: dict[str, s
             change.get("version") is None or _SAFE_VERSION.match(change["version"])
         )
         path = _manifest_path(change, tool, files)
+        if tool == "gradle" and safe:
+            locks.setdefault(change["lockfile"], {})[target] = None
+            if change["action"] in ("remove", "replace", "exclude"):
+                rewritten.add(change["lockfile"])
+            if change["action"] == "refresh":
+                continue
+        if safe and change["lockfile"].endswith("packages.config"):
+            # The project file repeats the versions, with paths that only NuGet knows.
+            if change["action"] == "set":
+                template = "nuget update packages.config -Id {name} -Version {version}"
+                command(tool, change["lockfile"], template, change)
+            else:
+                patch.manual.append(f"{_describe(change, change['lockfile'])}, with NuGet")
+            continue
         if not safe:
             patch.manual.append(_describe(change, path))
             continue
@@ -619,6 +643,8 @@ def build(edits: list[dict[str, Any]], files: dict[str, str], tools: dict[str, s
                 continue
             if tool == "nuget":
                 edited |= edit_project(edited, path, change)
+            elif tool == "gradle":
+                edited |= edit_gradle(edited, change)
             else:
                 edited[path] = _editor(path, tool)(edited[path], change)
         except (_CannotEdit, ValueError, KeyError, TypeError, RecursionError):
@@ -638,6 +664,11 @@ def build(edits: list[dict[str, Any]], files: dict[str, str], tools: dict[str, s
                 above = [t for t in tops if not t or where.startswith(f"{t}/")]
                 where = posixpath.join(min(above, key=len), "x") if above else where
             command(tool, where, template, change)
+
+    for lockfile, names in locks.items():
+        # Only the named packages, so that ranges do not move others as well.
+        only = "--write-locks" if lockfile in rewritten else f"--update-locks {','.join(names)}"
+        command("gradle", lockfile, f"gradle dependencies {only}", {"name": ""})
 
     chunks = []
     for path in sorted(files):

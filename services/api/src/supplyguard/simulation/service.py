@@ -38,7 +38,10 @@ from supplyguard.security.ratelimit import get_redis
 from supplyguard.simulation import declared, ranges
 from supplyguard.simulation.dotnet import LOCKFILE, DotnetProject
 from supplyguard.simulation.engine import Engine, InvalidChange
+from supplyguard.simulation.gradle import GradleProject
+from supplyguard.simulation.gradlefiles import SCRIPTS
 from supplyguard.simulation.java import JavaProject, review
+from supplyguard.simulation.packages_config import CONFIG, ConfigProjects
 from supplyguard.simulation.registry import PackageNotFound, Registry, RegistryUnavailable
 from supplyguard.simulation.runtimes import allowed_dart, allowed_runtimes
 from supplyguard.storage import get_storage
@@ -643,6 +646,25 @@ def _open_java(scan: Scan, summary: dict[str, Any], registry: Registry) -> JavaP
     )
 
 
+def _open_gradle(scan: Scan, summary: dict[str, Any], registry: Registry) -> GradleProject:
+    """The Gradle projects of a scan, from the stored source."""
+    files = _source_files(
+        scan, "gradle.lockfile", "gradle.properties", "*.versions.toml", *(f"*{s}" for s in SCRIPTS)
+    )
+    registry.budget += _POM_REQUESTS
+    return GradleProject(
+        files,
+        [
+            f["path"]
+            for f in (summary.get("dependencies") or {}).get("lockfiles", [])
+            if f.get("tool") == "gradle" and f["status"] == "parsed"
+        ],
+        registry,
+        pom_fetcher(registry),
+        registry.maven_module,
+    )
+
+
 def _open_dotnet(scan: Scan, summary: dict[str, Any], registry: Registry) -> DotnetProject:
     """The .NET projects of a scan, from the stored source."""
     files = _source_files(scan, LOCKFILE, *SHARED, *(f"*{ending}" for ending in PROJECT_FILES))
@@ -660,6 +682,14 @@ def _open_dotnet(scan: Scan, summary: dict[str, Any], registry: Registry) -> Dot
     )
 
 
+def _open_configs(scan: Scan, summary: dict[str, Any], registry: Registry) -> ConfigProjects:
+    files = _source_files(scan, CONFIG)
+    registry.budget += _NUGET_REQUESTS
+    lockfiles = (summary.get("dependencies") or {}).get("lockfiles", [])
+    parsed = {f["path"] for f in lockfiles if f["status"] == "parsed"}
+    return ConfigProjects(files, [p for p in files if p in parsed], registry)
+
+
 def simulate(db: Session, sim: Simulation, registry: Registry) -> dict[str, Any]:
     scan = db.get_one(Scan, sim.scan_id)
     summary = scan.summary or {}
@@ -675,7 +705,9 @@ def simulate(db: Session, sim: Simulation, registry: Registry) -> dict[str, Any]
         registry,
         tools,
         open_java=lambda: _open_java(scan, summary, registry),
+        open_gradle=lambda: _open_gradle(scan, summary, registry),
         open_dotnet=lambda: _open_dotnet(scan, summary, registry),
+        open_configs=lambda: _open_configs(scan, summary, registry),
         open_declared=lambda eco: _declared(scan, tools, eco),
         runtimes=_runtimes(scan, tools),
     )

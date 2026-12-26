@@ -407,8 +407,8 @@ def test_java_simulation_end_to_end(
 
     options = client.get(f"{url}/dependencies/{ids['sim:guava']}/options").json()
     assert options["latest"] == "33.0-jre" and options["versions"][0]["version"] == "34.0-rc1"
-    refused = client.get(f"{url}/dependencies/{ids['sim:locked']}/options")
-    assert refused.status_code == 409 and "Gradle" in refused.json()["error"]["message"]
+    options = client.get(f"{url}/dependencies/{ids['sim:locked']}/options").json()
+    assert options["latest"] == "1.1"  # from a Gradle project beside it
 
     created = client.post(f"{url}/simulations", json={"changes": [{"type": "fix_severe"}]})
     out = client.get(f"/api/v1/orgs/{org}/simulations/{created.json()['id']}").json()
@@ -417,9 +417,13 @@ def test_java_simulation_end_to_end(
     fixes = {f["package"]: f for f in result["fixes"]}
     guava = fixes["sim:guava@30.0-jre"]
     assert (guava["to"], guava["how"]) == ("30.2-jre", "managed")  # not the Android build
-    assert "Gradle" in fixes["sim:locked@1.0"]["reason"]
-    assert result["findings"]["fixed"]["total"] == 1
-    assert result["findings"]["remaining"]["total"] == 1  # the Gradle one is still there
+    assert (fixes["sim:locked@1.0"]["to"], fixes["sim:locked@1.0"]["how"]) == ("1.1", "declared")
+    assert result["findings"]["fixed"]["total"] == 2
+    assert result["findings"]["remaining"]["total"] == 0
     assert result["after"]["raw_points"] < result["before"]["raw_points"]
     built = client.get(f"/api/v1/orgs/{org}/simulations/{out['id']}/patch").json()
-    assert built["files"] == ["pom.xml"] and "30.2-jre" in built["diff"] and not built["manual"]
+    assert (
+        built["files"] == ["app/build.gradle", "pom.xml"]
+        and "30.2-jre" in built["diff"]
+        and not built["manual"]
+    )
