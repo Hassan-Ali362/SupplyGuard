@@ -557,6 +557,16 @@ def test_pnpm_overrides_go_where_that_version_reads_them() -> None:
         assert made(package).files == [manifest]
 
 
+def test_pdm_commands_move_only_what_changed() -> None:
+    files = {"pyproject.toml": '[project]\nname = "shop"\ndependencies = ["web==1.0"]\n'}
+    edits = [
+        _edit("override", "leaf", "pdm.lock", "pypi", version="2.0"),
+        _edit("set", "web", "pdm.lock", "pypi", version="1.1"),
+    ]
+    out = patch.build(edits, files, {"pdm.lock": "pdm"})
+    assert out.commands == ["pdm lock --update-reuse", "pdm update leaf"] and not out.manual
+
+
 def test_refresh_with_yarn() -> None:
     """Yarn 1 has no command that updates an indirect package."""
     edits = [

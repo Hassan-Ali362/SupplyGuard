@@ -181,6 +181,8 @@ The commands that go with it follow what the package managers were found to do:
   have to be deleted from `yarn.lock` first, which is described in words.
 * Composer gets all packages in one command, because one at a time they block each other. Without
   `--no-security-blocking` it refuses while any package with a known advisory stays.
+* PDM moves every package too, unless told to keep them with `--update-reuse`. That also keeps a
+  package that a new override concerns, so overrides are applied with `pdm update`.
 * Pipenv updates every package with `pipenv lock`, which a changed `Pipfile` needs. `pipenv upgrade`
   changes one package, and adds it to the `Pipfile`.
 * Bundler also gets one command. It names every gem that moves, because `--conservative` keeps the

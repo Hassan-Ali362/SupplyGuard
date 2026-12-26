@@ -494,7 +494,7 @@ _REFRESH = {
     "bun": "bun install",
     "poetry": "poetry lock",
     "uv": "uv lock",
-    "pdm": "pdm lock",
+    "pdm": "pdm lock --update-reuse",  # else every package moves
     "pipenv": "pipenv lock",
     "go": "go mod tidy",
     "cargo": "cargo update --workspace",
@@ -746,6 +746,8 @@ def build(
                 above = [p for p in tops if where.startswith(p.removesuffix("pom.xml"))]
                 where = min(above, key=len)
             template = _REFRESH[tool]
+            if tool == "pdm" and change["action"] == "override":
+                template = _REFRESH_ONE[tool]  # --update-reuse keeps the old version instead
             if tool == "nuget":
                 locked = posixpath.basename(where) == "packages.lock.json"
                 template += " --force-evaluate" if locked else ""
