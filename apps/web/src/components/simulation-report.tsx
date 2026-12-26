@@ -22,6 +22,7 @@ const HOW: Record<string, string> = {
   declared: "changed in the project’s own files",
   within_ranges: "allowed by the current ranges; a lockfile update is enough",
   forced: "needs an override",
+  pinned: "named directly in the project file, which decides its version",
   managed: "set under dependencyManagement in the project’s pom.xml",
   parent: "sets the versions of other packages; updated in the project’s pom.xml",
   with_parent: "comes with a newer release of the package that needs it",
