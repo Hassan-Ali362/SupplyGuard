@@ -327,6 +327,75 @@ def nuget(version: str, spec: str) -> bool | None:
     return not high or _compare(installed, "<=" if high_counts else "<", versions.parse_nuget(high))
 
 
+def _pub_key(version: str) -> tuple[Version, tuple] | None:
+    """Unlike others, Dart orders versions by what follows a plus sign as well."""
+    parsed = semver.parse(version)
+    if parsed is None:
+        return None
+    build = version.partition("+")[2]
+    parts = ((0, int(p), "") if p.isdigit() else (1, 0, p) for p in build.split(".") if p)
+    return parsed, tuple(parts)
+
+
+def pub(version: str, spec: str) -> bool | None:
+    installed = _pub_key(version)
+    if installed is None or not spec:
+        return None
+    if spec == "any":
+        return True
+    pattern = r"(\^|>=|<=|>|<)?\s*(\d[^\s<>=^]*)"
+    if re.sub(pattern, "", spec).strip():
+        return None
+    for op, text in re.findall(pattern, spec):
+        bound = _pub_key(text)
+        if bound is None:
+            return None
+        v = bound[0]
+        if op == "^":
+            above = Version(v.major + 1, 0, 0) if v.major else Version(0, v.minor + 1, 0)
+            if installed < bound or not installed[0] < Version(
+                above.major, above.minor, 0, _LOWEST
+            ):
+                return False
+        elif op == "<" and not v.pre:  # early versions of the excluded one do not count either
+            if not installed[0] < Version(v.major, v.minor, v.patch, _LOWEST):
+                return False
+        elif not _compare(installed, op or "=", bound):
+            return False
+    return True
+
+
+def hex_pm(version: str, spec: str) -> bool | None:
+    installed = semver.parse(version)
+    if installed is None or not spec:
+        return None
+    unknown = False
+    for alternative in re.split(r"\s+or\s+", spec):
+        fits: bool | None = True
+        early = False
+        for part in re.split(r"\s+and\s+", alternative):
+            m = re.fullmatch(r"\s*(~>|==|!=|>=|<=|>|<)?\s*(\d+(?:\.\d+){0,2})([-+]\S+)?\s*", part)
+            numbers = m.group(2).split(".") if m else []
+            wanted = (
+                semver.parse(".".join([*numbers, "0", "0"][:3]) + (m.group(3) or "")) if m else None
+            )
+            if m is None or wanted is None:
+                fits = None
+                break
+            early = early or bool(wanted.pre)
+            op = m.group(1) or "="
+            if op == "~>":
+                above = _next(wanted.major, wanted.minor if len(numbers) > 2 else None)
+                fits = fits and wanted <= installed < above
+            else:
+                fits = fits and _compare(installed, "=" if op == "==" else op, wanted)  # type: ignore[arg-type]
+        if fits is None:
+            unknown = True
+        elif fits and (early or not installed.pre):
+            return True
+    return None if unknown else False
+
+
 _CHECKS = {
     "npm": npm,
     "pypi": pypi,
@@ -336,6 +405,9 @@ _CHECKS = {
     "packagist": packagist,
     "rubygems": rubygems,
     "nuget": nuget,
+    "pub": pub,
+    "hex": hex_pm,
+    "swift": npm,  # ranges are written this way (simulation/declared.py)
 }
 
 
@@ -357,6 +429,8 @@ def order_key(ecosystem: str, version: str):  # noqa: ANN201
         return versions.parse_gem(version) or versions.GEM_ZERO
     if ecosystem == "nuget":
         return versions.parse_nuget(version) or versions.NUGET_ZERO
+    if ecosystem == "pub":
+        return _pub_key(version) or (Version(0, 0, 0, _LOWEST), ())
     return semver.parse(version) or Version(0, 0, 0, _LOWEST)
 
 

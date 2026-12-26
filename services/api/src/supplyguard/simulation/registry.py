@@ -9,7 +9,8 @@ import json
 import re
 import threading
 import time
-from collections.abc import Iterable
+import zlib
+from collections.abc import Iterable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any
@@ -23,7 +24,9 @@ from packaging.utils import canonicalize_name
 from supplyguard.deps.golang import parse_go_mod
 from supplyguard.deps.model import LockfileError
 from supplyguard.ecosystems import SIMULATED
+from supplyguard.intel import semver
 from supplyguard.simulation import ranges
+from supplyguard.simulation.declared import pub_spec, swift_requirements
 
 _MAX_BYTES = 40 * 1024 * 1024
 _NAMES = {
@@ -36,6 +39,10 @@ _NAMES = {
 _NAMES |= {
     "packagist": re.compile(r"^[a-z0-9][a-z0-9_.-]*/[a-z0-9][a-z0-9_.-]*$"),
     "rubygems": re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]*$"),
+    "pub": re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$"),
+    "hex": re.compile(r"^[a-z][a-z0-9_]*$"),
+    # Swift has no registry: a package is its Git repository, and only GitHub is asked.
+    "swift": re.compile(r"^github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"),
     "nuget": re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}$"),
 }
 _VERSION = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.+!_-]{0,127}$")
@@ -117,7 +124,8 @@ class Registry:
     def __exit__(self, *_: object) -> None:
         self.close()
 
-    def _get(self, url: str, accept: str = "application/json") -> bytes:
+    def _get(self, url: str, accept: str = "application/json", moved: bool = False) -> bytes:
+        """`moved`: follow one redirect within the same host, for renamed repositories."""
         for attempt in range(3):
             if attempt:
                 time.sleep(0.4 * 2**attempt)
@@ -129,6 +137,10 @@ class Registry:
                 with self._http.stream("GET", url, headers={"Accept": accept}) as resp:
                     if resp.status_code in (404, 410, 451):
                         raise PackageNotFound(url)
+                    if moved and resp.status_code in (301, 302, 307, 308):
+                        there = resp.url.join(resp.headers.get("Location", ""))
+                        if (there.scheme, there.host) == ("https", resp.url.host):
+                            return self._get(str(there), accept)
                     if resp.status_code != 200:
                         continue
                     chunks, size = [], 0
@@ -181,6 +193,9 @@ class Registry:
             "packagist": self._packagist_listing,
             "rubygems": self._gem_listing,
             "nuget": self._nuget_listing,
+            "pub": self._pub_listing,
+            "hex": self._hex_listing,
+            "swift": lambda n: _listing("swift", self._swift_tags(n)),
         }[ecosystem]
         listing: Listing = self._cached(("list", ecosystem, name), lambda: load(name))
         return listing
@@ -197,6 +212,9 @@ class Registry:
             "packagist": self._packagist_release,
             "rubygems": self._gem_release,
             "nuget": self._nuget_release,
+            "pub": self._pub_release,
+            "hex": self._hex_release,
+            "swift": self._swift_release,
         }[ecosystem]
         release: Release = self._cached(
             ("release", ecosystem, name, version), lambda: load(name, version)
@@ -249,6 +267,9 @@ class Registry:
                 return _joined(self._json(url + path).get("licenses"))
             if ecosystem == "nuget":
                 return self._nuget_release(name, version).license
+            if ecosystem == "hex":  # the same for all versions
+                meta = self._json(f"https://hex.pm/api/packages/{quote(name)}").get("meta")
+                return _joined(meta.get("licenses")) if isinstance(meta, dict) else None
         except (RegistryUnavailable, PackageNotFound):
             return None
         return None
@@ -289,6 +310,101 @@ class Registry:
         text = self.maven_pom(*name.split(":"), version)
         moved = re.search(r"<relocation>(.*?)</relocation>", text, re.S)
         return Release(name, version, deprecated="moved to a new name" if moved else None)
+
+    # -- Dart --------------------------------------------------------------------------
+
+    def _pub(self, name: str) -> dict[str, dict[str, Any]]:
+        def load() -> dict[str, dict[str, Any]]:
+            found = self._json(f"https://pub.dev/api/packages/{quote(name)}").get("versions")
+            return {
+                str(e.get("version")): e
+                for e in (found if isinstance(found, list) else ())
+                if isinstance(e, dict) and isinstance(e.get("pubspec"), dict)
+            }
+
+        return self._cached(("pub", name), load)
+
+    def _pub_listing(self, name: str) -> Listing:
+        return _listing("pub", [v for v, e in self._pub(name).items() if not e.get("retracted")])
+
+    def _pub_release(self, name: str, version: str) -> Release:
+        entry = self._pub(name).get(version)
+        if entry is None:
+            raise PackageNotFound(name)
+        pubspec = entry["pubspec"]
+        needs, environment = pubspec.get("dependencies"), pubspec.get("environment")
+        sdk = environment.get("sdk") if isinstance(environment, dict) else None
+        if isinstance(sdk, str) and ranges.satisfies("pub", "2.19.0", sdk) and "<3.0.0" in sdk:
+            low = re.search(r"(?:>=|\^)\s*(\S+)", sdk)
+            if low and ranges.order_key("pub", low.group(1)) >= ranges.order_key("pub", "2.12.0"):
+                sdk = sdk.replace("<3.0.0", "<4.0.0")  # Dart 3 reads it like that
+        specs = {str(n): pub_spec(v) for n, v in (needs if isinstance(needs, dict) else {}).items()}
+        return Release(
+            name,
+            version,
+            [Requires(n, s) for n, s in specs.items() if s != "sdk:"],
+            runtime=f"Dart {sdk}" if isinstance(sdk, str) else None,
+            deprecated="withdrawn by its authors" if entry.get("retracted") else None,
+        )
+
+    # -- Elixir ------------------------------------------------------------------------
+
+    def _hex(self, name: str) -> dict[str, tuple[Release, bool]]:
+        """From the repository that Mix reads. The second value: withdrawn by its authors."""
+
+        def load() -> dict[str, tuple[Release, bool]]:
+            raw = self._get(f"https://repo.hex.pm/packages/{quote(name)}", "*/*")
+            unpacker = zlib.decompressobj(wbits=31)
+            try:
+                data = unpacker.decompress(raw, _MAX_BYTES)
+                package = next((v for k, v in _fields(data) if k == 1), b"")
+                found = [_hex_entry(name, v) for k, v in _fields(package) if k == 1]
+            except (zlib.error, ValueError, IndexError, TypeError) as exc:
+                raise RegistryUnavailable("the registry sent an unreadable answer") from exc
+            return {release.version: (release, gone) for release, gone in found}
+
+        return self._cached(("hex", name), load)
+
+    def _hex_listing(self, name: str) -> Listing:
+        return _listing("hex", [v for v, (_, gone) in self._hex(name).items() if not gone])
+
+    def _hex_release(self, name: str, version: str) -> Release:
+        found = self._hex(name).get(version)
+        if found is None:
+            raise PackageNotFound(name)
+        return found[0]
+
+    # -- Swift -------------------------------------------------------------------------
+
+    def _swift_tags(self, name: str) -> dict[str, str]:
+        """Version -> Git tag, from the list that Git itself reads."""
+
+        def load() -> dict[str, str]:
+            path = quote(name.removeprefix("github.com/"))
+            url = f"https://github.com/{path}.git/info/refs?service=git-upload-pack"
+            text = self._get(url, "*/*", moved=True).decode("utf-8", "replace")
+            tags = re.findall(r"^[0-9a-f]{44} refs/tags/([^\s^]+)$", text, re.M)
+            tags.sort(key=lambda t: t.count("."))  # a complete tag wins over a short one
+            versions = {semver.full(t).removeprefix("v"): t for t in tags if _VERSION.match(t)}
+            return {v: t for v, t in versions.items() if semver.parse(v)}
+
+        return self._cached(("swift", name), load)
+
+    def _swift_release(self, name: str, version: str) -> Release:
+        tag = self._swift_tags(name).get(version.removeprefix("v"))
+        if tag is None:
+            raise PackageNotFound(name)
+        path = f"{quote(name.removeprefix('github.com/'))}/{quote(tag)}"
+        url = f"https://raw.githubusercontent.com/{path}/Package.swift"
+        text = self._get(url, "*/*").decode("utf-8", "replace")
+        tools = re.match(r"\s*//\s*swift-tools-version\s*:\s*(\d+(?:\.\d+)?)", text)
+        needs = swift_requirements(text).items()
+        return Release(
+            name,
+            version,
+            [Requires(n, spec, conditional=rare) for n, (spec, rare) in needs if n != name],
+            runtime=f"Swift >={float(tools.group(1))}.0" if tools else None,
+        )
 
     # -- NuGet -------------------------------------------------------------------------
 
@@ -599,6 +715,64 @@ def _listing(ecosystem: str, published: Iterable[str]) -> Listing:
     versions = sorted(published, key=lambda v: ranges.order_key(ecosystem, v))
     stable = [v for v in versions if not ranges.is_prerelease(ecosystem, v)]
     return Listing(versions, (stable or versions or [None])[-1])
+
+
+_RETIRED = ("", "invalid", "security problem", "deprecated", "renamed")
+
+
+def _fields(data: bytes) -> Iterator[tuple[int, Any]]:
+    """The fields of a protocol buffer message: numbers, or bytes that may be a message."""
+    at = 0
+
+    def number() -> int:
+        nonlocal at
+        value = shift = 0
+        while True:
+            byte = data[at]
+            at += 1
+            value |= (byte & 127) << shift
+            if byte < 128:
+                return value
+            shift += 7
+            if shift > 63:
+                raise ValueError("not a number")
+
+    while at < len(data):
+        key = number()
+        if key & 7 == 0:
+            yield key >> 3, number()
+        elif key & 7 == 2:
+            size = number()
+            if at + size > len(data):
+                raise ValueError("cut off")
+            yield key >> 3, data[at : at + size]
+            at += size
+        else:
+            raise ValueError("unexpected type")
+
+
+def _hex_entry(name: str, data: bytes) -> tuple[Release, bool]:
+    release, gone = Release(name, ""), False
+    for key, value in _fields(data):
+        if key == 1:
+            release.version = value.decode()
+        elif key == 3:
+            need = dict(_fields(value))
+            if need.get(5, b"hexpm") == b"hexpm":
+                release.requires.append(
+                    Requires(
+                        need[1].decode(),
+                        need[2].decode(),
+                        "optional" if need.get(3) else "prod",
+                        conditional=bool(need.get(3)),
+                    )
+                )
+        elif key == 4:
+            why, gone = dict(_fields(value)), True
+            reason = _RETIRED[why.get(1, 0)] if why.get(1, 0) < len(_RETIRED) else ""
+            message = why.get(2, b"").decode("utf-8", "replace")
+            release.deprecated = ": ".join(filter(None, (reason, message)))[:300] or "withdrawn"
+    return release, gone
 
 
 def normal_nuget(version: str) -> str:
