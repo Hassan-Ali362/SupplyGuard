@@ -1,14 +1,43 @@
 import type { ReactNode } from "react";
 
 /**
- * Shows the text of a language model. Only headings, lists, bold and code are formatted.
+ * Shows the text of a language model. Only headings, lists, tables, bold and code are formatted.
  * Links, images and HTML stay plain text, so an answer cannot load or link to anything.
  */
 export function AnalystText({ text, onCite }: { text: string; onCite: (id: string) => void }) {
   const blocks: ReactNode[] = [];
   let items: ReactNode[] = [];
   let code: string[] | null = null;
+  let rows: string[][] = [];
   const flush = () => {
+    if (rows.length)
+      blocks.push(
+        <div key={blocks.length} className="overflow-x-auto rounded-md border">
+          <table className="w-full text-left text-xs">
+            <thead>
+              <tr className="border-b">
+                {rows[0].map((cell, i) => (
+                  <th key={i} scope="col" className="px-3 py-2 font-medium">
+                    {inline(cell, onCite)}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {rows.slice(1).map((row, i) => (
+                <tr key={i} className="border-b align-top last:border-b-0">
+                  {row.map((cell, j) => (
+                    <td key={j} className="px-3 py-2">
+                      {inline(cell, onCite)}
+                    </td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>,
+      );
+    rows = [];
     if (items.length)
       blocks.push(
         <ul key={blocks.length} className="list-disc space-y-1 pl-5">
@@ -33,7 +62,13 @@ export function AnalystText({ text, onCite }: { text: string; onCite: (id: strin
       else code = [];
     } else if (code) {
       code.push(line);
+    } else if (/^\s*\|.*\|\s*$/.test(line)) {
+      if (items.length) flush();
+      const cells = line.trim().slice(1, -1).split("|");
+      // The line under the header holds only dashes.
+      if (!cells.every((c) => /^\s*:?-+:?\s*$/.test(c))) rows.push(cells.map((c) => c.trim()));
     } else {
+      if (rows.length) flush();
       const heading = /^#{1,6}\s+(.*)/.exec(line);
       const item = /^\s*(?:[-*•]|(\d+)[.)])\s+(.*)/.exec(line);
       if (item) {

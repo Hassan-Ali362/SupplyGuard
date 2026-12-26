@@ -5,6 +5,7 @@ the rest; anything else only needs another class with a `complete` method."""
 
 import json
 import re
+import time
 from dataclasses import dataclass
 from typing import Any, Protocol
 
@@ -13,6 +14,7 @@ import httpx
 from supplyguard.config import Settings, get_settings
 
 _MAX_BYTES = 1024 * 1024
+_LONGEST_WAIT = 10  # seconds, when the provider asks to wait
 PRESETS = {
     # name: (label, base URL, default model)
     "groq": ("Groq", "https://api.groq.com/openai/v1", "openai/gpt-oss-120b"),
@@ -63,6 +65,16 @@ class OpenAICompatible:
         self._transport = transport
 
     def complete(self, messages: list[dict[str, str]], max_tokens: int) -> Reply:
+        """Waits once if the usage limit is over in a moment, as is common with free plans."""
+        status, raw, retry_after = self._send(messages, max_tokens)
+        if status == 429 and retry_after.isdigit() and int(retry_after) <= _LONGEST_WAIT:
+            time.sleep(int(retry_after) + 1)
+            status, raw, retry_after = self._send(messages, max_tokens)
+        if status != 200:
+            raise ProviderError(self._explain(status, retry_after))
+        return self._read(raw)
+
+    def _send(self, messages: list[dict[str, str]], max_tokens: int) -> tuple[int, bytes, str]:
         body: dict[str, Any] = {
             "model": self.model,
             "messages": messages,
@@ -84,14 +96,13 @@ class OpenAICompatible:
                     raw += chunk
                     if len(raw) > _MAX_BYTES:
                         raise ProviderError(f"{self.label} sent too large an answer")
-                status = resp.status_code
-                retry_after = resp.headers.get("retry-after", "")
+                return resp.status_code, raw, resp.headers.get("retry-after", "")
         except httpx.TimeoutException as exc:
             raise ProviderError(f"{self.label} took too long to answer. Try again.") from exc
         except httpx.HTTPError as exc:
             raise ProviderError(f"{self.label} could not be reached") from exc
-        if status != 200:
-            raise ProviderError(self._explain(status, retry_after))
+
+    def _read(self, raw: bytes) -> Reply:
         try:
             data = json.loads(raw)
             choice = data["choices"][0]

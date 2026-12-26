@@ -24,6 +24,9 @@ os.environ["SG_STORAGE_ROOT"] = str(_tmp / "storage")
 os.environ["SG_WORKSPACE_ROOT"] = str(_tmp / "workspaces")
 os.environ["SG_SCANJOBS_ROOT"] = str(_tmp / "scanjobs")
 os.environ["SG_TRUST_PROXY_HEADERS"] = "false"
+# A real key in .env must never be used, or paid for, by a test.
+for _name in ("PROVIDER", "API_KEY", "MODEL", "BASE_URL"):
+    os.environ[f"SG_LLM_{_name}"] = ""
 
 import httpx  # noqa: E402
 import pytest  # noqa: E402

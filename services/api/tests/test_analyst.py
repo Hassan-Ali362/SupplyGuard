@@ -7,7 +7,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from supplyguard.analyst.check import check, redact
+from supplyguard.analyst.check import check, plain, redact
 from supplyguard.analyst.evidence import Evidence, clean, package_advice
 from supplyguard.analyst.provider import (
     NotConfigured,
@@ -16,6 +16,7 @@ from supplyguard.analyst.provider import (
     Reply,
     get_provider,
 )
+from supplyguard.analyst.service import ask
 from supplyguard.config import Settings
 from tests.conftest import FakeOsv, FakeScanner, register
 from tests.test_vulnerability_scan import ADVISORY, LOCK, MALICIOUS, TRANSITIVE
@@ -68,6 +69,39 @@ def test_provider_errors_are_explained_without_the_key(
     with pytest.raises(ProviderError) as info:
         _provider(response).complete([], 50)
     assert expected in str(info.value) and "k-secret" not in str(info.value)
+
+
+def test_provider_waits_once_for_a_short_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    waited: list[float] = []
+    monkeypatch.setattr("supplyguard.analyst.provider.time.sleep", waited.append)
+    seen: list[httpx.Request] = []
+    with pytest.raises(ProviderError, match="in 3 seconds"):
+        _provider(httpx.Response(429, headers={"retry-after": "3"}), seen).complete([], 50)
+    assert waited == [4] and len(seen) == 2
+
+
+def test_typographic_ids_are_checked_too() -> None:
+    evidence = _evidence()
+    for invented in ("CVE\u20112099\u20111234", "CVE\u20132099\u20131234", "CVE-\u200b2099-1234"):
+        result = check(plain(f"Beware of {invented} [ E1 ]."), evidence)
+        assert result.unknown_ids == ["CVE-2099-1234"] and result.cited == ["E1"]
+    assert plain("\u3010E1\u3011 and 3.0\u20133.5") == "[E1] and 3.0\u20133.5"
+
+
+def test_the_first_answer_is_kept_when_the_correction_fails() -> None:
+    class Limited:
+        label = host = model = "m"
+        calls = 0
+
+        def complete(self, *_: object) -> Reply:
+            self.calls += 1
+            if self.calls == 2:
+                raise ProviderError("limit")
+            return Reply("Update it because of CVE-2099-1234 [E1].", "m", False)
+
+    answer = ask(Limited(), _evidence(), kind="summary")
+    assert "CVE-2099" not in answer.text and answer.text.startswith("Update it because of [removed")
+    assert answer.check["retried"] and answer.check["unknown_ids"] == ["CVE-2099-1234"]
 
 
 def test_configuration() -> None:

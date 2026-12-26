@@ -12,6 +12,16 @@ from supplyguard.analyst.evidence import _ADVISORY, Evidence
 
 _VERSION = re.compile(r"(?<![\w.-])v?\d+\.\d+(?:\.\d+)*(?:[-+][0-9A-Za-z.-]*[0-9A-Za-z])?(?![\w%])")
 _CITATION = re.compile(r"\[(E\d+(?:\s*,\s*E\d+)*)\]")
+_ID_DASHES = re.compile(
+    r"\b(?:CVE|GHSA|MAL|PYSEC|GO|RUSTSEC)(?:[-\u2013\u2014\u2212][0-9a-z]+){2,3}\b", re.I
+)
+_LOOKALIKES = {
+    **dict.fromkeys((0x2010, 0x2011, 0x2012), "-"),
+    **dict.fromkeys((0x00A0, 0x2007, 0x202F), " "),
+    **dict.fromkeys((0x00AD, 0x200B, 0x200C, 0x200D, 0x2060, 0xFEFF), None),
+    0x3010: "[",
+    0x3011: "]",
+}
 REMOVED = "[removed: not in the scan results]"
 
 
@@ -28,6 +38,14 @@ class Check:
 
     def as_dict(self) -> dict[str, Any]:
         return {"ok": self.ok, **self.__dict__}
+
+
+def plain(answer: str) -> str:
+    """Write ids and citations the usual way. Models like typographic hyphens and brackets, and an
+    invented CVE written with those would not be recognised as one."""
+    answer = answer.translate(_LOOKALIKES)
+    answer = _ID_DASHES.sub(lambda m: re.sub(r"[\u2013\u2014\u2212]", "-", m.group()), answer)
+    return re.sub(r"\[\s*(E\d+(?:\s*,\s*E\d+)*)\s*\]", r"[\1]", answer)
 
 
 def _bare(version: str) -> str:

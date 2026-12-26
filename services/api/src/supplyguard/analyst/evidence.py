@@ -183,10 +183,10 @@ def _add_overview(ev: Evidence, db: Session, scan: Scan) -> None:
             "vulnerability_check": vulns.get("status", "not run"),
             "manifests_not_checked": len(deps.get("manifests_not_analysed") or []) or None,
             "requirements_without_exact_version": deps.get("unpinned") or None,
-            "not_covered_by_the_score": risk.get("not_covered"),
         },
     )
     if risk:
+        largest = (risk.get("contributions") or [])[:8]
         ev.add(
             "risk score",
             f"Risk score {risk.get('score')}",
@@ -199,8 +199,12 @@ def _add_overview(ev: Evidence, db: Session, scan: Scan) -> None:
                 "raised_by_rules": risk.get("floors_applied"),
                 "largest_contributions": [
                     {k: c.get(k) for k in ("package", "points", "worst", "exposure", "advisories")}
-                    for c in (risk.get("contributions") or [])[:8]
+                    for c in largest
                 ],
+                "points_of_these_together": round(sum(c.get("points") or 0 for c in largest), 2),
+                "counts_only": "known advisories of dependencies. Secrets, code, licences and "
+                "containers are separate parts of the scan with facts of their own, and leaving "
+                "them out of the score does not mean that they were not scanned",
                 "formula": "score = 100 * (1 - exp(-raw_points / 50)); fixed rules, no AI",
             },
         )
