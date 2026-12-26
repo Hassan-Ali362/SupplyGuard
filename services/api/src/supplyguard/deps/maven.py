@@ -14,6 +14,7 @@ import re
 from collections.abc import Callable, Iterable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
+from functools import lru_cache
 from xml.etree import ElementTree
 from xml.parsers import expat
 
@@ -395,6 +396,11 @@ class MavenResolver:
             self._models[at] = self._model(pom, None, depth) if pom is not None else None
         return self._models[at]
 
+    def library(self, name: str, version: str) -> Model | None:
+        """What a published package asks for; None if that cannot be read."""
+        group, _, artifact = name.partition(":")
+        return self._library((group, artifact, version))
+
     # -- Resolution --------------------------------------------------------------------
 
     def resolve(self, text: str, path: str) -> LockGraph:
@@ -506,12 +512,32 @@ class MavenResolver:
 _LOCKED = re.compile(r"([\w.-]+):([\w.-]+):([^=\s]+)=(\S*)")
 
 
+_NAMED = re.compile(r"(?<![\w.-])(?=([\w.-]+:[\w.-]+))")
+
+
+@lru_cache(maxsize=256)
+def named_in(text: str) -> frozenset[str]:
+    """Everything in a build file that looks like group:name."""
+    return frozenset(_NAMED.findall(text))
+
+
+def gradle_build_files(lockfile: str) -> list[str]:
+    """Where the direct packages of a gradle.lockfile are named, if these files exist."""
+    directory = posixpath.dirname(lockfile)
+    out = [posixpath.join(directory, n) for n in ("build.gradle", "build.gradle.kts")]
+    while directory:
+        out.append(f"{directory}/gradle/libs.versions.toml")
+        directory = posixpath.dirname(directory)
+    return [*out, "gradle/libs.versions.toml"]
+
+
 def parse_gradle_lock(text: str, path: str, build_files: list[str]) -> LockGraph:
     """`build_files`: text of the build scripts and version catalog, to tell which packages
     are direct. gradle.lockfile does not record what brings a package in."""
     graph = LockGraph(path, "gradle", ecosystem="maven")
     graph.add(Package(ROOT, "", "0.0.0", local=True, root=True, first_party=True))
     seen_empty = False
+    named = frozenset().union(*map(named_in, build_files))
     for line in map(str.strip, text.splitlines()):
         if not line or line.startswith("#"):
             continue
@@ -526,8 +552,7 @@ def parse_gradle_lock(text: str, path: str, build_files: list[str]) -> LockGraph
         dev = bool(used_by) and all("test" in c.lower() for c in used_by.split(","))
         known = versions.parse_maven(version) is not None
         package = graph.add(Package(f"{name}@{version}", name, version, local=not known))
-        mention = re.compile(rf"(?<![\w.-]){re.escape(name)}(?![\w.-])")
-        direct = any(mention.search(b) for b in build_files)
+        direct = name in named
         kind = ("dev" if dev else "prod") if direct else ("indirect-dev" if dev else "indirect")
         graph.link(ROOT, package.key, kind, None)
     if len(graph.packages) == 1 and not seen_empty:

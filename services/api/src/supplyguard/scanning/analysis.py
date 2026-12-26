@@ -27,7 +27,7 @@ from supplyguard.deps.cargo import crate_name, declared_kinds, parse_cargo_lock
 from supplyguard.deps.composer import parse_composer_lock, required
 from supplyguard.deps.golang import parse_go_mod
 from supplyguard.deps.graph import Ident, ScanGraph, merge
-from supplyguard.deps.maven import MavenResolver, parse_gradle_lock
+from supplyguard.deps.maven import MavenResolver, gradle_build_files, parse_gradle_lock
 from supplyguard.deps.model import LockfileError, LockGraph
 from supplyguard.deps.npm import parse_package_lock
 from supplyguard.deps.nuget import parse_packages_config, parse_packages_lock, parse_project
@@ -202,10 +202,8 @@ def _parse_one(project: Project, lockfile: DetectedManifest) -> LockGraph:
         if lockfile.tool == "maven":
             assert project.maven is not None
             return project.maven.resolve(text, lockfile.path)
-        scripts = [posixpath.join(directory, n) for n in ("build.gradle", "build.gradle.kts")]
-        catalogs = ["gradle/libs.versions.toml", *(f"{a}/gradle/libs.versions.toml"
-                    for a in _ancestors(directory) if a)]  # fmt: skip
-        return parse_gradle_lock(text, lockfile.path, project.texts([*scripts, *catalogs]))
+        build_files = project.texts(gradle_build_files(lockfile.path))
+        return parse_gradle_lock(text, lockfile.path, build_files)
     if lockfile.ecosystem == "nuget":
         name = posixpath.basename(lockfile.path)
         if name == "packages.lock.json":
