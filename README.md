@@ -12,7 +12,8 @@ from and what that exposes it to.
 ## Demo
 
 A real scan of [OWASP NodeGoat](https://github.com/OWASP/NodeGoat), a public project that is
-vulnerable on purpose (26 December 2026; waiting times are shortened):
+vulnerable on purpose (26 December 2026; waiting times are shortened, and
+the attack graph was recorded again on 30 December from another scan of the same commit):
 
 ![Importing a repository, the finished scan, the attack graph, a finding, a what-if simulation and its patch](docs/images/demo.gif)
 
