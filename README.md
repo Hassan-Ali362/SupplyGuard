@@ -12,13 +12,17 @@ from and what that exposes it to.
 ## Demo
 
 A real scan of [OWASP NodeGoat](https://github.com/OWASP/NodeGoat), a public project that is
-vulnerable on purpose (26 December 2026; waiting times are shortened, and
-the attack graph was recorded again on 30 December from another scan of the same commit):
+vulnerable on purpose. The scan ran on 25 December 2026 and the what-if simulation on
+26 December; the pictures were taken on 30 December. Waiting times are left out:
 
-![Importing a repository, the finished scan, the attack graph, a finding, a what-if simulation and its patch](docs/images/demo.gif)
+![The landing page, sign-up, importing a repository, the finished scan, the attack graph, a finding, a what-if simulation and its patch](docs/images/demo.gif)
 
 <details>
 <summary>Screenshots</summary>
+
+**Landing page**: where visitors start, with sign-up and sign-in.
+
+![Landing page with the headline Know what your software is built from, and a button to create an account](docs/images/landing.png)
 
 **Risk score and findings**: 1,091 packages, 133 of them with known advisories, one malicious.
 
