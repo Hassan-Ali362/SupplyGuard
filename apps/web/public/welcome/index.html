@@ -9,15 +9,13 @@
 <meta property="og:title" content="SupplyGuard | Software supply chain security">
 <meta property="og:description" content="Know what your software is built from, and what that exposes you to.">
 <meta property="og:type" content="website">
-<link rel="icon" href="assets/logo.svg" type="image/svg+xml">
-<link rel="preload" href="assets/horizon.webp" as="image" type="image/webp">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:opsz,wght@14..32,400..700&display=swap">
-<link rel="stylesheet" href="styles.css">
+<link rel="icon" href="/welcome/assets/logo.svg" type="image/svg+xml">
+<link rel="preload" href="/welcome/assets/horizon.webp" as="image" type="image/webp">
+<link rel="preload" href="/welcome/assets/geist.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/welcome/styles.css">
 <script>document.documentElement.classList.add("js")</script>
-<script defer src="horizon.js"></script>
-<script defer src="main.js"></script>
+<script defer src="/welcome/horizon.js"></script>
+<script defer src="/welcome/main.js"></script>
 </head>
 <body>
 <a class="skip" href="#main">Skip to content</a>
@@ -46,9 +44,10 @@
       <a href="#principles">Principles</a>
       <a href="#languages">Languages</a>
       <a href="#faq">FAQ</a>
-      <a class="btn btn-p menu-cta" href="#get-started">Get Started</a>
+      <a class="btn btn-p menu-cta" href="/register">Sign up</a>
+      <a class="btn btn-g menu-cta" href="/login">Sign in</a>
     </nav>
-    <a class="btn btn-p btn-s nav-cta" href="#get-started">Get Started</a>
+    <div class="nav-cta"><a class="btn btn-s nav-in-link" href="/login">Sign in</a><a class="btn btn-p btn-s" href="/register">Sign up</a></div>
     <button class="burger" type="button" aria-expanded="false" aria-controls="menu" aria-label="Open menu"><i></i><i></i></button>
   </div>
 </header>
@@ -62,7 +61,7 @@
     <p class="hero-sub">And what that exposes you to.</p>
     <p class="hero-d">SupplyGuard scans a repository, checks its dependencies against real security advisories, explains the risk, and suggests a patch for you to review.</p>
     <div class="cta-row">
-      <a class="btn btn-p" href="#get-started">Get Started</a>
+      <a class="btn btn-p" href="/register">Create your account</a>
       <a class="btn btn-g" href="#features">Explore Features</a>
     </div>
     <p class="trust"><svg class="ic"><use href="#i-code"/></svg>Open source under the MIT licence. Runs on your own machine.</p>
@@ -279,14 +278,16 @@
 <section class="final" id="get-started" aria-labelledby="fin-t">
   <div class="wrap" data-reveal>
     <h2 id="fin-t">Run your <em>first scan.</em></h2>
-    <p>You need Docker with Compose. When the containers are up, open localhost:3000 and create an account.</p>
+    <p>Create an account, then import a repository. You get a workspace of your own.</p>
+    <div class="cta-row"><a class="btn btn-p btn-l" href="/register">Create your account</a><a class="btn btn-g btn-l" href="/login">Sign in</a></div>
+    <p class="self">Setting it up on another machine? You need Docker with Compose. The app then runs at localhost:3000.</p>
     <div class="cmd">
       <pre id="cmd" tabindex="0" aria-label="Install commands"><code>git clone https://github.com/Hassan-Ali362/SupplyGuard.git
 cd SupplyGuard
 docker compose up -d --build</code></pre>
       <button class="btn btn-g btn-s" type="button" id="copy">Copy</button>
     </div>
-    <a class="btn btn-p btn-l" href="https://github.com/Hassan-Ali362/SupplyGuard">View on GitHub</a>
+    <a class="tlink" href="https://github.com/Hassan-Ali362/SupplyGuard">View on GitHub</a>
   </div>
   <div class="horizon horizon-up" aria-hidden="true"></div>
 </section>

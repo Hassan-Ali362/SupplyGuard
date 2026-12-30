@@ -99,7 +99,7 @@ cp .env.example .env          # optional: every setting has a local default
 docker compose up -d --build  # postgres, redis, migrate, api, worker, scanner, web
 ```
 
-Open <http://localhost:3000> and create an account. Only the web app is published (on
+Open <http://localhost:3000>: the landing page leads to sign-up and sign-in. Only the web app is published (on
 `127.0.0.1`); the API, database and Redis are reachable only inside the Compose network.
 The API's OpenAPI docs are at <http://localhost:3000/api/docs>.
 

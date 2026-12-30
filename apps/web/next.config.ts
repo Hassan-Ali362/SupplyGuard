@@ -30,6 +30,19 @@ const nextConfig: NextConfig = {
       },
     },
   },
+  // Visitors without a session see the landing page (public/welcome) at "/"; everyone else
+  // gets the dashboard. Only a choice of page: the API checks every session itself.
+  // The name matches the API's `session_cookie_name`.
+  async rewrites() {
+    return {
+      beforeFiles: [
+        { source: "/", missing: [{ type: "cookie", key: "sg_session" }], destination: "/welcome/index.html" },
+        { source: "/welcome", destination: "/welcome/index.html" },
+      ],
+      afterFiles: [],
+      fallback: [],
+    };
+  },
   async headers() {
     return [
       {

@@ -48,7 +48,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     if (unauthenticated) {
       const next = window.location.pathname + window.location.search;
-      router.replace(next === "/" ? "/login" : `/login?next=${encodeURIComponent(next)}`);
+      // The landing page is a static file outside the router. Links to a page inside keep their target.
+      if (next === "/") window.location.replace("/welcome");
+      else router.replace(`/login?next=${encodeURIComponent(next)}`);
     }
   }, [unauthenticated, router]);
 
@@ -209,7 +211,6 @@ function OrgSwitcher() {
 }
 
 function UserMenu() {
-  const router = useRouter();
   const { data: me } = useMe();
   const logout = useLogout();
   const { theme, setTheme } = useTheme();
@@ -236,7 +237,7 @@ function UserMenu() {
         </DropdownMenuRadioGroup>
         <DropdownMenuSeparator />
         <DropdownMenuItem
-          onSelect={() => logout.mutate(undefined, { onSettled: () => router.replace("/login") })}
+          onSelect={() => logout.mutate(undefined, { onSettled: () => window.location.replace("/welcome") })}
         >
           <LogOut className="size-4" aria-hidden /> Sign out
         </DropdownMenuItem>

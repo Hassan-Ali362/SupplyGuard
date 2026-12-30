@@ -1,3 +1,5 @@
+/* Geist, by Vercel, under the SIL Open Font License 1.1 (openfontlicense.org). */
+@font-face{font-family:Geist;font-weight:100 900;font-display:swap;src:url(assets/geist.woff2) format("woff2")}
 :root{
   --bg:#000; --purple:#8904FE; --p1:#9102FF; --p2:#7802F8; --lilac:#BC7BFF;
   --text:#fff; --muted:#A09AA8; --surface:#101010; --raised:#17131D; --line:rgba(255,255,255,.08);
@@ -10,7 +12,7 @@
 }
 *{box-sizing:border-box;margin:0;padding:0}
 html{background:var(--bg);scroll-behavior:smooth;scroll-padding-top:96px;scrollbar-color:#3a2352 #000;-webkit-text-size-adjust:100%}
-body{font:400 1rem/1.6 Inter,system-ui,sans-serif;color:var(--text);background:var(--bg);-webkit-font-smoothing:antialiased;overflow-x:clip}
+body{font:400 1rem/1.6 Geist,system-ui,sans-serif;color:var(--text);background:var(--bg);-webkit-font-smoothing:antialiased;overflow-x:clip}
 ::selection{background:var(--purple);color:#fff}
 a{color:inherit;text-decoration:none}
 ul,ol{list-style:none}
@@ -48,6 +50,8 @@ em{font-style:normal;color:var(--p1)}
 .links a:not(.btn){padding:8px 14px;border-radius:99px;font-size:.9375rem;color:#d9d4df;transition:color .2s,background-color .2s}
 .links a:not(.btn):hover{color:#fff;background:rgba(255,255,255,.07)}
 .links a[aria-current]{color:#fff;background:rgba(137,4,254,.28)}
+.nav-cta{display:flex;gap:6px}
+.nav-in-link:hover{background:rgba(255,255,255,.07)}
 .menu-cta,.burger{display:none}
 
 /* Hero */
@@ -248,6 +252,8 @@ code,pre{font-family:var(--mono);font-size:.93em}
 .final h2{font-size:clamp(2.5rem,6.4vw,5.5rem);line-height:1.02;letter-spacing:-.035em}
 .final p{margin:22px auto 34px;max-width:46ch;font-size:1.125rem;color:var(--muted)}
 .final .wrap{position:relative;z-index:1}
+.final .cta-row{justify-content:center}
+.final .self{margin:72px auto 20px;font-size:1rem}
 .horizon-up{top:auto;bottom:0;transform:translateX(-50%) scaleY(-1)}
 
 .cmd{position:relative;max-width:640px;margin:0 auto 26px;text-align:left}
@@ -280,7 +286,7 @@ code,pre{font-family:var(--mono);font-size:.93em}
   .open .links{visibility:visible;clip-path:inset(0);transition:clip-path .5s var(--out),visibility 0s}
   .links a:not(.btn){padding:16px 4px;border-radius:0;border-bottom:1px solid var(--line);font-size:1.375rem;font-weight:550;background:none!important}
   .links a[aria-current]{color:var(--lilac)}
-  .menu-cta{display:flex;margin-top:28px}
+  .menu-cta{display:flex;margin-top:12px}.links a:not(.btn)+.menu-cta{margin-top:28px}
   /* backdrop-filter would trap the full-height menu */
   .nav.open{backdrop-filter:none;background:#050308}
   .dash{grid-template-columns:minmax(0,1fr)}
@@ -299,6 +305,7 @@ code,pre{font-family:var(--mono);font-size:.93em}
   .hero{padding-top:calc(var(--hw)*.142 + 44px)}
   .cta-row{flex-direction:column}
   .dash-wrap{width:calc(100% - 24px)}
+  .nav-in-link{display:none}
   .side-brand,.demo,.tabs .ic{display:none}.side{padding:10px}
   .tabs{width:100%;gap:2px}.tabs button{flex:1;justify-content:center;gap:7px;min-height:44px;padding:0 6px}
   .view{padding:14px 12px}
@@ -335,7 +342,7 @@ code,pre{font-family:var(--mono);font-size:.93em}
 }
 @media(max-width:380px){
   .brand{gap:8px;font-size:1rem}
-  .nav-cta{padding:0 14px;font-size:.875rem;margin-right:6px}
+  .nav-cta{margin-right:6px}.nav-cta .btn{padding:0 14px;font-size:.875rem}
 }
 @media(min-width:721px) and (max-width:1020px){
   .kpis{grid-template-columns:repeat(4,auto)}

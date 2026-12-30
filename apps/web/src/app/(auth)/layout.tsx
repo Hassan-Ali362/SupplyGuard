@@ -1,14 +1,12 @@
-import Link from "next/link";
-
 import { Wordmark } from "@/components/brand";
 
 export default function AuthLayout({ children }: { children: React.ReactNode }) {
   return (
     <div className="grid min-h-screen lg:grid-cols-[1fr_minmax(0,560px)]">
       <div className="flex flex-col px-8 py-8">
-        <Link href="/login" className="w-fit text-foreground">
+        <a href="/welcome" className="w-fit text-foreground">
           <Wordmark />
-        </Link>
+        </a>
         <div className="flex flex-1 items-center justify-center py-12">
           <div className="w-full max-w-sm">{children}</div>
         </div>
