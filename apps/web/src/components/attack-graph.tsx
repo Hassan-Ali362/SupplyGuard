@@ -17,7 +17,7 @@ import {
 } from "@xyflow/react";
 import { useTheme } from "next-themes";
 import Link from "next/link";
-import { useMemo, useState } from "react";
+import { useMemo, useState, useSyncExternalStore } from "react";
 
 import { Panel } from "@/components/page";
 import { SeverityBadge } from "@/components/severity";
@@ -38,6 +38,21 @@ import { cn } from "@/lib/utils";
 
 /** Routes drawn for one package before the rest is asked for. */
 const ROUTES = 4;
+/** The same on a phone, where four side by side would be too small to read. */
+const ROUTES_NARROW = 2;
+
+const NARROW = "(max-width: 639px)";
+const onNarrowChange = (notify: () => void) => {
+  const query = window.matchMedia(NARROW);
+  query.addEventListener("change", notify);
+  return () => query.removeEventListener("change", notify);
+};
+const useNarrow = () =>
+  useSyncExternalStore(
+    onNarrowChange,
+    () => window.matchMedia(NARROW).matches,
+    () => false,
+  );
 
 const WORST_COLOR: Record<string, string> = {
   malicious: "var(--sev-critical)",
@@ -215,13 +230,13 @@ export function GraphCanvas({
 }
 
 /** Only what lies between the project and one package: its shortest routes, or all of them. */
-function routesTo(graph: Graph, target: string, all: boolean) {
+function routesTo(graph: Graph, target: string, all: boolean, limit: number) {
   const reach = ancestors(graph.edges, target);
   const every: Graph = {
     nodes: graph.nodes.filter((n) => reach.has(n.id)),
     edges: graph.edges.filter((e) => reach.has(e.source) && reach.has(e.target)),
   };
-  const routes = shortestRoutes(graph.edges, target, ROUTES);
+  const routes = shortestRoutes(graph.edges, target, limit);
   const ids = new Set(routes.flat());
   const steps = new Set(routes.flatMap((route) => route.slice(1).map((id, i) => `${route[i]}-${id}`)));
   const short: Graph = {
@@ -239,6 +254,7 @@ export function AttackGraphView({ scanId }: { scanId: string }) {
   const [target, setTarget] = useState<string | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
   const [allRoutes, setAllRoutes] = useState(false);
+  const narrow = useNarrow();
   const query = useAttackGraph(orgId, scanId, includeDev);
   const graph = query.data;
 
@@ -257,8 +273,8 @@ export function AttackGraphView({ scanId }: { scanId: string }) {
   );
   const current = vulnerable.find((n) => n.id === target) ?? vulnerable[0];
   const focus = useMemo(
-    () => (graph && current ? routesTo(graph, current.id, allRoutes) : null),
-    [graph, current, allRoutes],
+    () => (graph && current ? routesTo(graph, current.id, allRoutes, narrow ? ROUTES_NARROW : ROUTES) : null),
+    [graph, current, allRoutes, narrow],
   );
 
   if (query.isError) return <p className="px-4 py-6 text-sm text-sev-critical">{errorMessage(query.error)}</p>;
@@ -322,7 +338,7 @@ export function AttackGraphView({ scanId }: { scanId: string }) {
           {includeDev ? "Nothing to show." : "No vulnerable production packages. Include dev-only packages to see the rest."}
         </Panel>
       ) : (
-        <div className={cn("grid gap-3", mode === "one" && "lg:grid-cols-[232px_minmax(0,1fr)]")}>
+        <div className={cn("grid grid-cols-1 gap-3", mode === "one" && "lg:grid-cols-[232px_minmax(0,1fr)]")}>
           {mode === "one" ? (
             <Panel className="max-h-44 overflow-y-auto p-1 lg:max-h-[560px]">
               <ul aria-label="Vulnerable packages, worst first">
@@ -355,12 +371,12 @@ export function AttackGraphView({ scanId }: { scanId: string }) {
           <div
             className={cn(
               "relative overflow-hidden rounded-lg border bg-background",
-              mode === "one" ? "h-[560px]" : "h-[620px]",
+              mode === "one" ? "h-[440px] sm:h-[560px]" : "h-[440px] sm:h-[620px]",
             )}
           >
             <GraphCanvas
               // A new drawing starts fitted to the view.
-              key={`${mode}-${includeDev}-${mode === "one" ? `${current?.id}-${allRoutes}` : ""}`}
+              key={`${mode}-${includeDev}-${narrow}-${mode === "one" ? `${current?.id}-${allRoutes}` : ""}`}
               graph={drawn}
               focused={mode === "one"}
               down={mode === "one" && !(allRoutes && focus?.more)}
@@ -373,7 +389,7 @@ export function AttackGraphView({ scanId }: { scanId: string }) {
                 onClick={() => setAllRoutes((v) => !v)}
                 className="absolute top-3 left-3 z-10 rounded-md border bg-surface px-2.5 py-1.5 text-xs hover:bg-surface-raised"
               >
-                {allRoutes ? "Show the shortest paths" : `${focus.count} shortest paths shown. Show all`}
+                {allRoutes ? "Show the shortest paths" : `${focus.count === 1 ? "Shortest path" : `${focus.count} shortest paths`} shown. Show all`}
               </button>
             ) : null}
           </div>

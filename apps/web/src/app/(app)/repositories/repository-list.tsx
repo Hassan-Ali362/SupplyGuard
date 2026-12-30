@@ -3,6 +3,7 @@
 import { FileArchive, FolderGit2, GitBranch, Plus, X } from "lucide-react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
+import { Fragment } from "react";
 
 import { EmptyState, ErrorState, PageHeader, Panel } from "@/components/page";
 import { ScanStatusBadge } from "@/components/scan-status";
@@ -95,11 +96,11 @@ export function RepositoryList() {
             <TableHeader>
               <TableRow className="hover:bg-transparent">
                 <TableHead className="pl-4">Name</TableHead>
-                <TableHead>Source</TableHead>
+                <TableHead className="hidden sm:table-cell">Source</TableHead>
                 <TableHead>Latest scan</TableHead>
-                <TableHead>Known advisories</TableHead>
+                <TableHead className="hidden sm:table-cell">Known advisories</TableHead>
                 <TableHead>Risk</TableHead>
-                <TableHead className="pr-4 text-right">Last scanned</TableHead>
+                <TableHead className="hidden pr-4 text-right sm:table-cell">Last scanned</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -109,12 +110,18 @@ export function RepositoryList() {
                   className="cursor-pointer"
                   onClick={() => router.push(`/repositories/${repo.id}`)}
                 >
-                  <TableCell className="pl-4 font-medium">
+                  <TableCell className="pl-4 font-medium whitespace-normal [overflow-wrap:anywhere] sm:whitespace-nowrap">
                     <Link href={`/repositories/${repo.id}`} onClick={(e) => e.stopPropagation()}>
-                      {repo.name}
+                      {/* On a phone, a long name breaks after the slash first. */}
+                      {repo.name.split("/").map((part, i) => (
+                        <Fragment key={i}>
+                          {i ? <>/<wbr /></> : null}
+                          {part}
+                        </Fragment>
+                      ))}
                     </Link>
                   </TableCell>
-                  <TableCell>
+                  <TableCell className="hidden sm:table-cell">
                     <SourceLabel repo={repo} />
                   </TableCell>
                   <TableCell>
@@ -127,7 +134,7 @@ export function RepositoryList() {
                       <span className="text-xs text-muted-foreground">Never scanned</span>
                     )}
                   </TableCell>
-                  <TableCell>
+                  <TableCell className="hidden sm:table-cell">
                     <AdvisoryCell repo={repo} />
                   </TableCell>
                   <TableCell>
@@ -140,7 +147,7 @@ export function RepositoryList() {
                       <span className="text-xs text-muted-foreground">—</span>
                     )}
                   </TableCell>
-                  <TableCell className="pr-4 text-right text-xs text-muted-foreground">
+                  <TableCell className="hidden pr-4 text-right text-xs text-muted-foreground sm:table-cell">
                     {timeAgo(repo.latest_scan?.created_at)}
                   </TableCell>
                 </TableRow>

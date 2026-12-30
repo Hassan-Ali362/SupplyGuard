@@ -1,12 +1,14 @@
 "use client";
 
-import { Bell, ChevronsUpDown, ClipboardCheck, FolderGit2, LayoutDashboard, LogOut, Monitor, Moon, Scale, ShieldAlert, Sun } from "lucide-react";
+import { Bell, ChevronsUpDown, ClipboardCheck, FolderGit2, LayoutDashboard, LogOut, Menu, Monitor, Moon, Scale, ShieldAlert, Sun } from "lucide-react";
 import Link from "next/link";
 import { useTheme } from "next-themes";
 import { usePathname, useRouter } from "next/navigation";
-import { Suspense, useEffect } from "react";
+import { Suspense, useEffect, useState } from "react";
 
 import { Wordmark } from "@/components/brand";
+import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -70,37 +72,80 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   }
 
   return (
-    <div className="flex min-h-screen">
-      <aside className="sticky top-0 flex h-screen w-60 shrink-0 flex-col border-r border-sidebar-border bg-sidebar">
+    <div className="min-h-screen lg:flex">
+      <MobileBar />
+      <aside className="sticky top-0 hidden h-screen w-60 shrink-0 flex-col border-r border-sidebar-border bg-sidebar lg:flex">
         <div className="flex h-14 items-center px-4">
           <Link href="/" className="text-foreground">
             <Wordmark className="text-[15px]" />
           </Link>
         </div>
-        <div className="px-3">
-          <OrgSwitcher />
-        </div>
-        <nav className="mt-4 flex flex-col gap-0.5 px-3" aria-label="Main">
-          <Suspense fallback={<NavLinks active={null} />}>
-            <ActiveNavLinks />
-          </Suspense>
-        </nav>
-        <div className="mt-auto border-t border-sidebar-border p-3">
-          <UserMenu />
-        </div>
+        <SidebarBody />
       </aside>
       <main className="min-w-0 flex-1">
-        <div className="mx-auto max-w-6xl px-8 py-8">{children}</div>
+        <div className="mx-auto max-w-6xl px-4 py-6 sm:px-6 lg:px-8 lg:py-8">{children}</div>
       </main>
     </div>
   );
 }
 
-function ActiveNavLinks() {
-  return <NavLinks active={usePathname()} />;
+/** Below the width where the sidebar fits, the same menu opens from a top bar. */
+function MobileBar() {
+  const [open, setOpen] = useState(false);
+
+  useEffect(() => {
+    const wide = window.matchMedia("(min-width: 64rem)");
+    const close = () => setOpen(false);
+    wide.addEventListener("change", close);
+    return () => wide.removeEventListener("change", close);
+  }, []);
+
+  return (
+    <header className="sticky top-0 z-30 flex h-14 items-center justify-between border-b border-sidebar-border bg-sidebar px-4 lg:hidden">
+      <Link href="/" className="text-foreground">
+        <Wordmark className="text-[15px]" />
+      </Link>
+      <Dialog open={open} onOpenChange={setOpen}>
+        <DialogTrigger asChild>
+          <Button variant="ghost" className="-mr-2 size-10" aria-label="Open menu">
+            <Menu className="size-5" aria-hidden />
+          </Button>
+        </DialogTrigger>
+        <DialogContent
+          aria-describedby={undefined}
+          className="top-0 left-0 flex h-dvh w-72 max-w-[85vw] translate-x-0 translate-y-0 flex-col gap-0 overflow-y-auto rounded-none border-r border-sidebar-border bg-sidebar p-0 ring-0"
+        >
+          <DialogTitle className="flex h-14 shrink-0 items-center px-4 text-[15px]">Menu</DialogTitle>
+          <SidebarBody onNavigate={() => setOpen(false)} />
+        </DialogContent>
+      </Dialog>
+    </header>
+  );
 }
 
-function NavLinks({ active }: { active: string | null }) {
+function SidebarBody({ onNavigate }: { onNavigate?: () => void }) {
+  return (
+    <>
+      <div className="px-3">
+        <OrgSwitcher />
+      </div>
+      <nav className="my-4 flex flex-col gap-0.5 px-3" aria-label="Main">
+        <Suspense fallback={<NavLinks active={null} onNavigate={onNavigate} />}>
+          <ActiveNavLinks onNavigate={onNavigate} />
+        </Suspense>
+      </nav>
+      <div className="mt-auto border-t border-sidebar-border p-3">
+        <UserMenu />
+      </div>
+    </>
+  );
+}
+
+function ActiveNavLinks({ onNavigate }: { onNavigate?: () => void }) {
+  return <NavLinks active={usePathname()} onNavigate={onNavigate} />;
+}
+
+function NavLinks({ active, onNavigate }: { active: string | null; onNavigate?: () => void }) {
   const unread = useNotifications(useOrgId()).data?.unread ?? 0;
   return NAV.map(({ href, label, icon: Icon }) => {
     const isActive =
@@ -110,9 +155,10 @@ function NavLinks({ active }: { active: string | null }) {
       <Link
         key={href}
         href={href}
+        onClick={onNavigate}
         aria-current={isActive ? "page" : undefined}
         className={cn(
-          "flex items-center gap-2.5 rounded-md px-2.5 py-1.5 text-sm text-sidebar-foreground transition-colors hover:bg-sidebar-accent hover:text-foreground",
+          "flex items-center gap-2.5 rounded-md px-2.5 py-2.5 text-sm text-sidebar-foreground lg:py-1.5 transition-colors hover:bg-sidebar-accent hover:text-foreground",
           isActive && "bg-sidebar-accent text-foreground",
         )}
       >

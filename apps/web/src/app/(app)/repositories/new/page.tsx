@@ -22,7 +22,7 @@ export default function NewRepositoryPage() {
         title="Add repository"
         description="Every import creates a repository and runs its first scan."
       />
-      <div className="grid gap-8 lg:grid-cols-[minmax(0,1fr)_300px]">
+      <div className="grid grid-cols-1 gap-8 lg:grid-cols-[minmax(0,1fr)_300px]">
         <Tabs defaultValue="zip">
           <TabsList>
             <TabsTrigger value="zip">Upload ZIP</TabsTrigger>

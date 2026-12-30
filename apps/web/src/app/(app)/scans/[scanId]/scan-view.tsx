@@ -165,7 +165,7 @@ export function ScanView({ scanId }: { scanId: string }) {
         </>
       ) : null}
 
-      <div className="grid gap-8 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
+      <div className="grid grid-cols-1 gap-8 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
         <Section title="Snapshot">
           <Snapshot scan={data} />
         </Section>

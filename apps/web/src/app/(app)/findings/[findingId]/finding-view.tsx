@@ -75,9 +75,9 @@ export function FindingView({ findingId }: { findingId: string }) {
           </span>
         }
         title={
-          <span className="flex items-center gap-3">
+          <span className="flex flex-wrap items-center gap-x-3 gap-y-2 sm:flex-nowrap">
             <SeverityBadge severity={f.severity} malicious={malicious} className="text-xs" />
-            <span className="truncate">{f.advisory.summary ?? f.advisory.id}</span>
+            <span className="min-w-0 sm:truncate">{f.advisory.summary ?? f.advisory.id}</span>
           </span>
         }
         description={
@@ -98,7 +98,7 @@ export function FindingView({ findingId }: { findingId: string }) {
         </Panel>
       ) : null}
 
-      <div className="grid gap-8 lg:grid-cols-[minmax(0,1fr)_340px]">
+      <div className="grid grid-cols-1 gap-8 lg:grid-cols-[minmax(0,1fr)_340px]">
         <div className="space-y-8">
           <Remediation f={f} />
           <Paths f={f} />
