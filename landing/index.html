@@ -1,0 +1,304 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SupplyGuard | Software supply chain security</title>
+<meta name="description" content="SupplyGuard scans a repository, checks every dependency against real advisories, explains the risk and suggests a patch you can review.">
+<meta name="theme-color" content="#000000">
+<meta property="og:title" content="SupplyGuard | Software supply chain security">
+<meta property="og:description" content="Know what your software is built from, and what that exposes you to.">
+<meta property="og:type" content="website">
+<link rel="icon" href="assets/logo.svg" type="image/svg+xml">
+<link rel="preload" href="assets/horizon.webp" as="image" type="image/webp">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:opsz,wght@14..32,400..700&display=swap">
+<link rel="stylesheet" href="styles.css">
+<script>document.documentElement.classList.add("js")</script>
+<script defer src="horizon.js"></script>
+<script defer src="main.js"></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+
+<svg class="sprite" aria-hidden="true">
+  <symbol id="mark" viewBox="0 0 24 24"><path d="M12 2.5 4 5.5v6.2c0 4.6 3.3 8.4 8 9.8 4.7-1.4 8-5.2 8-9.8V5.5l-8-3Z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><circle cx="12" cy="8" r="1.7" fill="#A64DFF"/><circle cx="8.8" cy="13.4" r="1.5" fill="currentColor"/><circle cx="15.2" cy="13.4" r="1.5" fill="currentColor"/><path d="M11.2 9.4 9.5 12.1M12.8 9.4l1.7 2.7" fill="none" stroke="currentColor" stroke-width="1.2"/></symbol>
+  <symbol id="i-grid" viewBox="0 0 24 24"><path d="M4.5 4.5h6v6h-6zM13.5 4.5h6v6h-6zM4.5 13.5h6v6h-6zM13.5 13.5h6v6h-6z"/></symbol>
+  <symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 3 5 5.8v5.4c0 4.5 2.9 8 7 9.8 4.1-1.8 7-5.3 7-9.8V5.8L12 3ZM12 8.5v4M12 15.8v.1"/></symbol>
+  <symbol id="i-split" viewBox="0 0 24 24"><path d="M4 12h5l4-6h7M9 12l4 6h7M17 3l3 3-3 3M17 15l3 3-3 3"/></symbol>
+  <symbol id="i-key" viewBox="0 0 24 24"><circle cx="8" cy="15" r="4"/><path d="m11 12 8.5-8.5M16 7l3 3M13.5 9.5l2 2"/></symbol>
+  <symbol id="i-code" viewBox="0 0 24 24"><path d="m8.5 7-5 5 5 5M15.5 7l5 5-5 5"/></symbol>
+  <symbol id="i-graph" viewBox="0 0 24 24"><circle cx="5.5" cy="12" r="2.5"/><circle cx="18.5" cy="5.5" r="2.5"/><circle cx="18.5" cy="18.5" r="2.5"/><path d="m7.8 10.9 8.4-4.3M7.8 13.1l8.4 4.3"/></symbol>
+  <symbol id="i-list" viewBox="0 0 24 24"><path d="M9 6h11M9 12h11M9 18h11M4.5 6h.01M4.5 12h.01M4.5 18h.01"/></symbol>
+  <symbol id="i-policy" viewBox="0 0 24 24"><path d="M8 4.5H6A1.5 1.5 0 0 0 4.5 6v13A1.5 1.5 0 0 0 6 20.5h12a1.5 1.5 0 0 0 1.5-1.5V6A1.5 1.5 0 0 0 18 4.5h-2M8.5 3h7v3.5h-7zM8.5 13.5l2.5 2.5 4.5-5"/></symbol>
+  <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 7v5l3.5 2"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+</svg>
+
+<header class="nav" id="nav">
+  <div class="wrap nav-in">
+    <a class="brand" href="#home" aria-label="SupplyGuard, back to top"><svg><use href="#mark"/></svg><span>SupplyGuard</span></a>
+    <nav class="links" id="menu" aria-label="Main">
+      <a href="#home">Home</a>
+      <a href="#features">Features</a>
+      <a href="#how-it-works">How It Works</a>
+      <a href="#principles">Principles</a>
+      <a href="#languages">Languages</a>
+      <a href="#faq">FAQ</a>
+      <a class="btn btn-p menu-cta" href="#get-started">Get Started</a>
+    </nav>
+    <a class="btn btn-p btn-s nav-cta" href="#get-started">Get Started</a>
+    <button class="burger" type="button" aria-expanded="false" aria-controls="menu" aria-label="Open menu"><i></i><i></i></button>
+  </div>
+</header>
+
+<main id="main">
+<section class="hero" id="home" aria-labelledby="hero-t">
+  <div class="stars" aria-hidden="true"></div>
+  <div class="horizon" aria-hidden="true"><canvas></canvas></div>
+  <div class="wrap hero-copy">
+    <h1 id="hero-t"><span>Know what your</span> <span>software is <em>built from.</em></span></h1>
+    <p class="hero-sub">And what that exposes you to.</p>
+    <p class="hero-d">SupplyGuard scans a repository, checks its dependencies against real security advisories, explains the risk, and suggests a patch for you to review.</p>
+    <div class="cta-row">
+      <a class="btn btn-p" href="#get-started">Get Started</a>
+      <a class="btn btn-g" href="#features">Explore Features</a>
+    </div>
+    <p class="trust"><svg class="ic"><use href="#i-code"/></svg>Open source under the MIT licence. Runs on your own machine.</p>
+  </div>
+
+  <div class="wrap dash-wrap">
+    <div class="dash" role="group" aria-label="Results of a real SupplyGuard scan">
+      <aside class="side">
+        <div class="side-brand"><svg><use href="#mark"/></svg>SupplyGuard</div>
+        <div class="tabs" role="tablist" aria-label="Scan results">
+          <button role="tab" id="t-over" aria-controls="v-over" aria-selected="true"><svg class="ic"><use href="#i-grid"/></svg>Risk</button>
+          <button role="tab" id="t-find" aria-controls="v-find" aria-selected="false" tabindex="-1"><svg class="ic"><use href="#i-alert"/></svg>Findings</button>
+          <button role="tab" id="t-what" aria-controls="v-what" aria-selected="false" tabindex="-1"><svg class="ic"><use href="#i-split"/></svg>What-if</button>
+          <button role="tab" id="t-code" aria-controls="v-code" aria-selected="false" tabindex="-1"><svg class="ic"><use href="#i-code"/></svg>Code</button>
+        </div>
+        <p class="demo">OWASP/NodeGoat</p>
+      </aside>
+
+      <div class="view" role="tabpanel" id="v-over" aria-labelledby="t-over" tabindex="0">
+        <dl class="kpis">
+          <div><dt>Risk score</dt><dd class="crit">100 <small>of 100, critical</small></dd></div>
+          <div><dt>Packages</dt><dd>1,091 <small>36 direct</small></dd></div>
+          <div><dt>Vulnerable</dt><dd>133 <small>packages</small></dd></div>
+          <div><dt>Malicious</dt><dd class="crit">1 <small>package</small></dd></div>
+        </dl>
+        <div class="over">
+          <section class="pane" aria-labelledby="p1">
+            <header><h2 id="p1">Largest contributors to the score</h2><span>points</span></header>
+            <ul class="contrib" id="contrib"></ul>
+          </section>
+          <section class="pane" aria-labelledby="p2">
+            <header><h2 id="p2">366 findings by severity</h2></header>
+            <div class="sev" id="sev"></div>
+          </section>
+          <section class="pane p-wide" aria-labelledby="p3">
+            <header><h2 id="p3">How the malicious package gets in</h2><span>2 paths</span></header>
+            <ol class="path"><li>owasp-nodejs-goat</li><li>nodemon@1.19.1</li><li>chokidar@2.1.6</li><li class="bad">fsevents@1.2.9</li></ol>
+            <ol class="path"><li>owasp-nodejs-goat</li><li>forever@2.0.0</li><li>forever-monitor@2.0.0</li><li>chokidar@2.1.8</li><li class="bad">fsevents@1.2.9</li></ol>
+          </section>
+        </div>
+      </div>
+
+      <div class="view" role="tabpanel" id="v-find" aria-labelledby="t-find" tabindex="0" hidden>
+        <header class="view-h"><h2>Findings</h2><p>Each one names the advisory it came from, how the package got in, and the version that fixes it.</p></header>
+        <ul class="finds pane">
+          <li><span class="tag t-crit">Malicious</span><div><b>Malicious code in fsevents (npm)</b><code>MAL-2023-462</code></div><div><code>fsevents@1.2.9</code><span>via chokidar@2.1.6</span></div><strong>Remove package</strong></li>
+          <li><span class="tag t-crit">Critical</span><div><b>Deserialization of untrusted data in bson</b><code>CVE-2020-7610</code></div><div><code>bson@1.0.9</code><span>via mongodb-core@2.1.20</span></div><strong>Fixed in 1.1.4</strong></li>
+          <li><span class="tag t-crit">Critical</span><div><b>Code injection in fsevents</b><code>CVE-2023-45311</code></div><div><code>fsevents@1.2.9</code><span>via chokidar@2.1.6</span></div><strong>Fixed in 1.2.11</strong></li>
+        </ul>
+      </div>
+
+      <div class="view" role="tabpanel" id="v-what" aria-labelledby="t-what" tabindex="0" hidden>
+        <header class="view-h"><h2>What if every critical and high finding were fixed?</h2><p>Worked out on a copy of the scan. The repository is not touched.</p></header>
+        <div class="ba" id="ba"></div>
+        <p class="pane fine">The prediction uses public registry data. When this patch was applied for real with npm 11, it left 177 findings and a score of 97, because npm's own download holds older copies the registry does not describe. SupplyGuard warns about that in the result.</p>
+      </div>
+
+      <div class="view" role="tabpanel" id="v-code" aria-labelledby="t-code" tabindex="0" hidden>
+        <header class="view-h"><h2>Secrets and code weaknesses</h2><p>3 possible secrets and 5 possible weaknesses in this project's own files.</p></header>
+        <div class="pane codev">
+          <p><span class="tag t-high">High</span><b>Code injection</b><code>app/routes/contributions.js:32</code></p>
+          <pre><code>const preTax = eval(req.body.preTax);</code></pre>
+          <p class="fix">Fix: don't evaluate input. Use JSON.parse, or a parser that accepts only the values you expect.</p>
+        </div>
+        <ul class="pane secrets">
+          <li><code>artifacts/cert/server.key:1</code><span>Private key</span></li>
+          <li><code>config/env/development.js:6</code><span>Generic API key</span></li>
+          <li><code>config/env/test.js:6</code><span>Generic API key</span></li>
+        </ul>
+      </div>
+    </div>
+    <p class="note">Results of a real scan of <a href="https://github.com/OWASP/NodeGoat">OWASP NodeGoat</a>, a public project that is vulnerable on purpose. 26 December 2026.</p>
+  </div>
+</section>
+
+<section class="sec" id="features" aria-labelledby="feat-t">
+  <div class="wrap">
+    <div class="head" data-reveal>
+      <h2 id="feat-t">From a repository to a fix you can review.</h2>
+      <p>One scan covers dependencies, secrets, code, containers and licences.</p>
+    </div>
+    <div class="bento">
+      <article class="card c-graph" data-reveal>
+        <div class="card-t"><h3><svg class="ic"><use href="#i-graph"/></svg>Attack graph</h3>
+        <p>See how each vulnerable package gets into your project. <span class="wide">Pick one to light up its way in.</span> This is a selection from the NodeGoat scan.</p></div>
+        <div class="graph" id="graph">
+          <svg viewBox="0 0 1140 436" role="group" aria-label="Dependency paths in NodeGoat. Select a package to see how it gets in."></svg>
+          <div class="g-info" id="g-info" aria-live="polite"></div>
+        </div>
+        <ul class="tree" id="tree"></ul>
+      </article>
+
+      <article class="card c-vuln" data-reveal>
+        <div class="card-t"><h3><svg class="ic"><use href="#i-alert"/></svg>Vulnerable and malicious packages</h3>
+        <p>Every registry package is checked against OSV.dev, including the OpenSSF list of malicious packages.</p></div>
+        <ol class="chain" aria-hidden="true"><li>owasp-nodejs-goat<span>your project</span></li><li>nodemon<span>1.19.1</span></li><li>chokidar<span>2.1.6</span></li><li class="bad">fsevents<span>1.2.9, malicious</span></li></ol>
+      </article>
+
+      <article class="card c-patch" data-reveal>
+        <div class="card-t"><h3><svg class="ic"><use href="#i-split"/></svg>What-if simulation and patch</h3>
+        <p>Try an upgrade, removal or replacement before you make it. You get the predicted score, likely breaking changes, and a diff to apply yourself.</p></div>
+        <pre class="diff" aria-label="Part of the suggested patch for package.json"><code><b>package.json</b>
+  "bcrypt-nodejs": "0.0.3",
+<del>- "body-parser": "^1.15.1",</del>
+<ins>+ "body-parser": "^1.20.9",</ins>
+  "consolidate": "^0.14.1",
+  "csurf": "^1.8.3",</code></pre>
+      </article>
+
+      <article class="card c-secret" data-reveal>
+        <div class="redact" aria-hidden="true"><p>server.key<i style="width:58%"></i></p><p>development.js<i style="width:38%"></i></p><p>test.js<i style="width:47%"></i></p></div>
+        <div class="card-t"><h3><svg class="ic"><use href="#i-key"/></svg>Secret detection</h3>
+        <p>Points to the file and line. The value itself is never stored or shown.</p></div>
+      </article>
+
+      <article class="card c-code" data-reveal>
+        <div class="snip" aria-hidden="true"><p><i>31</i>&nbsp;</p><p class="hit"><i>32</i>eval(req.body.preTax);</p><p class="hit"><i>33</i>eval(req.body.afterTax);</p><span>CWE-95, high confidence</span></div>
+        <div class="card-t"><h3><svg class="ic"><use href="#i-code"/></svg>Code checks</h3>
+        <p>Finds injection and similar weaknesses in JavaScript, TypeScript and Python.</p></div>
+      </article>
+
+      <article class="card c-sbom" data-reveal>
+        <div class="formats" aria-hidden="true"><span>CycloneDX</span><span>SPDX</span><p>Allow<i class="g"></i></p><p>Review<i class="y"></i></p><p>Refuse<i class="r"></i></p></div>
+        <div class="card-t"><h3><svg class="ic"><use href="#i-list"/></svg>SBOM and licences</h3>
+        <p>Export a full component list, and decide which licences your workspace accepts.</p></div>
+      </article>
+
+      <article class="card c-half" data-reveal>
+        <div class="card-t"><h3><svg class="ic"><use href="#i-policy"/></svg>Policies for every scan and CI run</h3>
+        <p>Set limits for severity, licences, secrets, containers and the score. A small script fails the build when a policy fails, and a check that did not run never counts as a pass.</p></div>
+      </article>
+      <article class="card c-half" data-reveal>
+        <div class="card-t"><h3><svg class="ic"><use href="#i-clock"/></svg>Monitoring over time</h3>
+        <p>Scan daily, weekly or after a push. See what is new, what is resolved, and get a notification in the app when something severe appears.</p></div>
+      </article>
+    </div>
+  </div>
+</section>
+
+<section class="sec how" id="how-it-works" aria-labelledby="how-t">
+  <div class="wrap">
+    <div class="head head-c" data-reveal><h2 id="how-t">Four steps to an answer.</h2><p>You see each stage of the scan as it really happens.</p></div>
+    <ol class="steps" id="steps">
+      <li><span class="node">01</span><h3>Import</h3><p>Upload a ZIP or paste a public GitHub address. The scan is pinned to that exact version.</p></li>
+      <li><span class="node">02</span><h3>Scan</h3><p>Lockfiles, code, secrets and container files are read. Nothing in the repository is run.</p></li>
+      <li><span class="node">03</span><h3>Understand</h3><p>Get a risk score with its full calculation, and the path to every finding.</p></li>
+      <li><span class="node">04</span><h3>Fix</h3><p>Simulate the change, then review and apply the patch yourself.</p></li>
+    </ol>
+  </div>
+</section>
+
+<section class="sec adv" id="principles" aria-labelledby="adv-t">
+  <div class="wrap">
+    <div class="head" data-reveal><h2 id="adv-t">A score you can check by hand.</h2><p>Fixed, documented rules turn findings into a number. The same findings always give the same score, and no AI is involved. <a class="tlink" href="https://github.com/Hassan-Ali362/SupplyGuard/blob/main/docs/risk-score.md">Read the full rules</a></p></div>
+    <div class="routes" data-reveal>
+      <div class="route r-old">
+        <h3>What a finding is worth</h3>
+        <ol><li><b>40</b>Malicious</li><li><b>10</b>Critical</li><li><b>6</b>High</li><li><b>3</b>Medium</li><li><b>2</b>Unknown</li><li><b>1</b>Low</li></ol>
+      </div>
+      <div class="route r-new">
+        <h3><svg><use href="#mark"/></svg>NodeGoat, scored</h3>
+        <ol><li>133 packages</li><li>592.43 points</li><li>Risk score 100</li></ol>
+      </div>
+    </div>
+    <dl class="points" data-reveal>
+      <div><dt>It never runs your code</dt><dd>Repositories are unpacked defensively and only read. Dependencies are never installed.</dd></div>
+      <div><dt>It never invents a finding</dt><dd>Results come from real scanners and published advisories, and each one names its source.</dd></div>
+      <div><dt>It says when it doesn't know</dt><dd>If an advisory source is unreachable, the scan is marked partial, never clean. Other gaps are listed with the result.</dd></div>
+      <div><dt>It never changes your repository</dt><dd>Patches are suggestions. You review them, apply them and run your own tests.</dd></div>
+    </dl>
+  </div>
+</section>
+
+<section class="sec" id="languages" aria-labelledby="ref-t">
+  <div class="wrap">
+    <div class="ref" data-reveal>
+      <div class="ref-c">
+        <h2 id="ref-t">Eleven ecosystems, one scan.</h2>
+        <p>SupplyGuard reads the lockfiles your package manager already writes, then checks what is in them.</p>
+        <p class="also">It also checks Dockerfiles, Compose files and exported container images.</p>
+      </div>
+      <dl class="langs">
+        <div><dt>JavaScript</dt><dd>npm, pnpm, Yarn, Bun</dd></div>
+        <div><dt>Python</dt><dd>Poetry, uv, PDM, Pipenv, pip</dd></div>
+        <div><dt>Java</dt><dd>Maven, Gradle</dd></div>
+        <div><dt>.NET</dt><dd>NuGet</dd></div>
+        <div><dt>Go</dt><dd>go.mod</dd></div>
+        <div><dt>Rust</dt><dd>Cargo</dd></div>
+        <div><dt>PHP</dt><dd>Composer</dd></div>
+        <div><dt>Ruby</dt><dd>Bundler</dd></div>
+        <div><dt>Dart</dt><dd>pub</dd></div>
+        <div><dt>Elixir</dt><dd>Mix</dd></div>
+        <div><dt>Swift</dt><dd>Swift Package Manager</dd></div>
+      </dl>
+    </div>
+  </div>
+</section>
+
+<section class="sec faq" id="faq" aria-labelledby="faq-t">
+  <div class="wrap faq-in">
+    <h2 id="faq-t" data-reveal>Questions, answered plainly.</h2>
+    <div class="acc" data-reveal>
+      <details name="faq" open><summary>What is SupplyGuard?<svg class="ic"><use href="#i-plus"/></svg></summary><p>An open source security analyzer for the software supply chain. It shows what a project is built from, which of those parts have known problems, and what you can do about them.</p></details>
+      <details name="faq"><summary>Does it run my code or install my dependencies?<svg class="ic"><use href="#i-plus"/></svg></summary><p>No. Files are only read. Gitleaks, Semgrep and Syft run in a separate container without network access.</p></details>
+      <details name="faq"><summary>What leaves my machine?<svg class="ic"><use href="#i-plus"/></svg></summary><p>Package names and versions, which are looked up at OSV.dev and the public package registries. File contents are never sent there. If you switch on the AI analyst, the recorded facts of a scan go to the provider you choose, without source code or secret values.</p></details>
+      <details name="faq"><summary>Is AI required?<svg class="ic"><use href="#i-plus"/></svg></summary><p>No, it is off by default. When enabled, it explains results and answers questions. It cannot change findings or the risk score.</p></details>
+      <details name="faq"><summary>Does a score of 0 mean my project is secure?<svg class="ic"><use href="#i-plus"/></svg></summary><p>No. It means no known advisory matched your dependencies. The score does not cover secrets, code weaknesses, licences or container images, which are reported separately.</p></details>
+      <details name="faq"><summary>Will it open pull requests for me?<svg class="ic"><use href="#i-plus"/></svg></summary><p>No. It gives you a patch file and the command that refreshes the lockfile. Applying it is your decision.</p></details>
+      <details name="faq"><summary>Can it scan private GitHub repositories?<svg class="ic"><use href="#i-plus"/></svg></summary><p>Not by address. You can upload a private project as a ZIP archive of up to 200 MB instead.</p></details>
+    </div>
+  </div>
+</section>
+
+<section class="final" id="get-started" aria-labelledby="fin-t">
+  <div class="wrap" data-reveal>
+    <h2 id="fin-t">Run your <em>first scan.</em></h2>
+    <p>You need Docker with Compose. When the containers are up, open localhost:3000 and create an account.</p>
+    <div class="cmd">
+      <pre id="cmd" tabindex="0" aria-label="Install commands"><code>git clone https://github.com/Hassan-Ali362/SupplyGuard.git
+cd SupplyGuard
+docker compose up -d --build</code></pre>
+      <button class="btn btn-g btn-s" type="button" id="copy">Copy</button>
+    </div>
+    <a class="btn btn-p btn-l" href="https://github.com/Hassan-Ali362/SupplyGuard">View on GitHub</a>
+  </div>
+  <div class="horizon horizon-up" aria-hidden="true"></div>
+</section>
+</main>
+
+<footer class="foot">
+  <div class="wrap foot-in">
+    <div class="foot-b"><a class="brand" href="#home" aria-label="SupplyGuard, back to top"><svg><use href="#mark"/></svg><span>SupplyGuard</span></a><p>Know what your software is built from, and what that exposes you to.</p></div>
+    <nav aria-label="Product"><h2>Product</h2><a href="#features">Features</a><a href="#how-it-works">How It Works</a><a href="#principles">Principles</a><a href="#languages">Languages</a></nav>
+    <nav aria-label="Project"><h2>Project</h2><a href="https://github.com/Hassan-Ali362/SupplyGuard">Source code</a><a href="https://github.com/Hassan-Ali362/SupplyGuard/blob/main/docs/risk-score.md">Risk score rules</a><a href="https://github.com/Hassan-Ali362/SupplyGuard/blob/main/docs/security.md">Security notes</a><a href="https://github.com/Hassan-Ali362/SupplyGuard/blob/main/LICENSE">MIT licence</a></nav>
+  </div>
+  <div class="wrap foot-l"><p>&copy; 2026 Hassan Ali</p></div>
+</footer>
+</body>
+</html>
