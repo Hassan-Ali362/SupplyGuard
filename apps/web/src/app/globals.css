@@ -174,6 +174,35 @@
   --sidebar-ring: var(--ring);
 }
 
+/* Sign-in and sign-up follow the landing page (public/welcome): black and purple, always
+   dark. Used together with .dark, so only the differences are listed. */
+.auth-theme {
+  --background: #000;
+  --surface: #0d0a11;
+  --foreground: #fff;
+  --muted-foreground: #a09aa8;
+  --primary: #8904fe;
+  --primary-foreground: #fff;
+  --signal: #bc7bff;
+  --ring: #a64dff;
+  --border: rgb(255 255 255 / 8%);
+  --input: rgb(255 255 255 / 16%);
+
+  [type="submit"] {
+    height: 2.75rem;
+    border-radius: 99px;
+    background: linear-gradient(180deg, #9102ff, #7802f8);
+    box-shadow: inset 0 1px 0 rgb(255 255 255 / 22%);
+  }
+  [type="submit"]:hover {
+    filter: brightness(1.14);
+  }
+  [data-slot="input"] {
+    height: 2.75rem;
+    padding-inline: 0.875rem;
+  }
+}
+
 @layer base {
   * {
     @apply border-border outline-ring/50;
