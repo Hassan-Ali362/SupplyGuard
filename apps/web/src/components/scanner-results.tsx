@@ -125,7 +125,7 @@ export function CodeSection({ scan }: { scan: ScanDetail }) {
                 className={cn(
                   "tnum rounded-md border px-2 py-1 text-xs transition-colors",
                   severity === s
-                    ? "border-signal/40 bg-signal/10 text-foreground"
+                    ? "border-signal/40 bg-signal/10 text-signal"
                     : "text-muted-foreground hover:text-foreground",
                 )}
               >
@@ -270,7 +270,7 @@ export function SbomSection({ scan }: { scan: ScanDetail }) {
                   className={cn(
                     "tnum rounded-md border px-2 py-1 text-xs transition-colors",
                     category === c
-                      ? "border-signal/40 bg-signal/10 text-foreground"
+                      ? "border-signal/40 bg-signal/10 text-signal"
                       : "text-muted-foreground hover:text-foreground",
                   )}
                 >

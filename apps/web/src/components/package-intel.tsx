@@ -61,7 +61,7 @@ export function PackageIntelSection({ scan }: { scan: ScanDetail }) {
             className={cn(
               "tnum rounded-md border px-2 py-0.5 text-xs transition-colors",
               chosen === level
-                ? "border-signal/40 bg-signal/10 text-foreground"
+                ? "border-signal/40 bg-signal/10 text-signal"
                 : "text-muted-foreground hover:text-foreground",
             )}
           >

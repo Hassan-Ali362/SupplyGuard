@@ -91,7 +91,7 @@ function ActionPicker({
           className={cn(
             "rounded-md border px-2 py-1 text-xs transition-colors",
             value === a.id
-              ? "border-signal/40 bg-signal/10 text-foreground"
+              ? "border-signal/40 bg-signal/10 text-signal"
               : "text-muted-foreground enabled:hover:text-foreground",
           )}
         >

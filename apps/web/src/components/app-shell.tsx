@@ -160,8 +160,8 @@ function NavLinks({ active, onNavigate }: { active: string | null; onNavigate?: 
         onClick={onNavigate}
         aria-current={isActive ? "page" : undefined}
         className={cn(
-          "flex items-center gap-2.5 rounded-md px-2.5 py-2.5 text-sm text-sidebar-foreground lg:py-1.5 transition-colors hover:bg-sidebar-accent hover:text-foreground",
-          isActive && "bg-sidebar-accent text-foreground",
+          "flex items-center gap-2.5 rounded-md px-2.5 py-2.5 text-sm text-sidebar-foreground lg:py-1.5 transition-colors hover:bg-sidebar-accent hover:text-foreground active:text-signal",
+          isActive && "bg-signal/12 text-signal hover:bg-signal/12 hover:text-signal",
         )}
       >
         <Icon className={cn("size-4", isActive ? "text-signal" : "text-subtle")} aria-hidden />

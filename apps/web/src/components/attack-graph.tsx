@@ -324,7 +324,7 @@ export function AttackGraphView({ scanId }: { scanId: string }) {
                   setMode(m);
                   setSelected(null);
                 }}
-                className={cn("rounded px-2.5 py-1 hover:text-foreground", mode === m && "bg-accent text-foreground")}
+                className={cn("rounded px-2.5 py-1 active:text-signal", mode === m ? "bg-signal/12 text-signal" : "hover:text-foreground")}
               >
                 {m === "one" ? "One package" : "Everything"}
               </button>
@@ -350,7 +350,7 @@ export function AttackGraphView({ scanId }: { scanId: string }) {
                       onClick={() => choose(n.id)}
                       className={cn(
                         "flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 text-left hover:bg-surface-raised",
-                        n.id === current?.id && "bg-accent",
+                        n.id === current?.id && "bg-signal/12 text-signal hover:bg-signal/12",
                       )}
                     >
                       <span className="size-2.5 shrink-0 rounded-full" style={{ background: WORST_COLOR[n.worst ?? "unknown"] }} />

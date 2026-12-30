@@ -71,7 +71,7 @@ export function FindingFilterBar({
             className={cn(
               "rounded-md border px-2 py-1 text-xs transition-colors",
               value.severity.includes(s)
-                ? "border-signal/40 bg-signal/10 text-foreground"
+                ? "border-signal/40 bg-signal/10 text-signal"
                 : "text-muted-foreground hover:text-foreground",
             )}
           >
