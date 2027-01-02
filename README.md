@@ -1,5 +1,7 @@
 # SupplyGuard
 
+[![CI](https://github.com/Hassan-Ali362/SupplyGuard/actions/workflows/ci.yml/badge.svg)](https://github.com/Hassan-Ali362/SupplyGuard/actions/workflows/ci.yml)
+
 A software supply chain security analyzer. It ingests a repository (ZIP upload or public
 GitHub URL), takes an immutable snapshot of it, and analyses what the software is built
 from and what that exposes it to.
